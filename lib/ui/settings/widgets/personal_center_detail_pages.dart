@@ -1,13 +1,21 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:memex/config/app_flavor.dart';
 import 'package:memex/data/services/call_engine_settings.dart';
 import 'package:memex/data/services/checkin_service.dart';
 import 'package:memex/data/services/gpt_live/gpt_live_protocol.dart';
 import 'package:memex/data/services/gpt_live/gpt_live_settings.dart';
+import 'package:memex/data/services/live_voice/gemini_voice_catalog.dart';
+import 'package:memex/data/services/live_voice/live_voice_probe.dart';
+import 'package:memex/data/services/live_voice/live_voice_provider.dart';
+import 'package:memex/data/services/live_voice/live_voice_settings.dart';
 import 'package:memex/data/services/sleep_nudge/sleep_nudge_policy.dart';
 import 'package:memex/data/services/sleep_nudge/sleep_nudge_store.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
@@ -552,9 +560,14 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
   final _miniMaxVoiceIdController = TextEditingController();
   final _homeTurboUrlController = TextEditingController();
   final _gptLiveKeyController = TextEditingController();
+  final _geminiKeyController = TextEditingController();
+  final _mossKeyController = TextEditingController();
+  final _haruKeyController = TextEditingController();
+  final _haruBaseController = TextEditingController();
   final _gptLiveExtraController = TextEditingController();
   final _gptLiveIdleController = TextEditingController();
   GptLiveCallRecord? _gptLiveLastCall;
+  LiveVoiceProvider _liveProvider = LiveVoiceProvider.gptLive;
   String _gptLiveVoice = GptLiveProtocol.defaultVoice;
   String _gptLiveDelegateModel = GptLiveProtocol.clientDelegationMode;
   CallEngine _callEngine = CallEngine.gptLive;
@@ -571,6 +584,17 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
   bool _homeTurboTesting = false;
   List<VoiceCallSession> _callHealth = const [];
   String? _provider;
+  String? _geminiVoice;
+  String? _haruReferencePath;
+  bool _haruRecording = false;
+  AudioRecorder? _haruRecorder;
+  Timer? _haruRecTimer;
+  String? _liveProbeResult;
+  bool _liveProbeTesting = false;
+  List<GeminiVoiceOption>? _geminiVoices;
+  bool _geminiVoicesLoading = false;
+  String? _geminiVoicesError;
+  String _geminiVoiceQuery = '';
 
   @override
   void initState() {
@@ -595,6 +619,13 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
       GptLiveSettings.getIdleHangupMinutes(),
       GptLiveSettings.getDelegateModel(),
       CallEngineSettings.get(),
+      LiveVoiceSettings.getProvider(),
+      LiveVoiceSettings.getGeminiApiKey(),
+      LiveVoiceSettings.getMossApiKey(),
+      LiveVoiceSettings.getGeminiVoice(),
+      LiveVoiceSettings.getHaruApiKey(),
+      LiveVoiceSettings.getHaruBaseUrl(),
+      LiveVoiceSettings.getHaruReferencePath(),
     ]);
     if (!mounted) return;
     _elevenLabsController.text = values[1] as String? ?? '';
@@ -612,6 +643,13 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     _gptLiveIdleController.text = (values[12] as int).toString();
     _gptLiveDelegateModel = values[13] as String;
     _callEngine = values[14] as CallEngine;
+    _liveProvider = values[15] as LiveVoiceProvider;
+    _geminiKeyController.text = values[16] as String? ?? '';
+    _mossKeyController.text = values[17] as String? ?? '';
+    _geminiVoice = values[18] as String?;
+    _haruKeyController.text = values[19] as String? ?? '';
+    _haruBaseController.text = values[20] as String? ?? '';
+    _haruReferencePath = values[21] as String?;
     _callHealth = await VoiceCallHealth.instance.load();
     await _loadNudge();
     if (!mounted) return;
@@ -672,6 +710,12 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     _miniMaxVoiceIdController.dispose();
     _homeTurboUrlController.dispose();
     _gptLiveKeyController.dispose();
+    _geminiKeyController.dispose();
+    _mossKeyController.dispose();
+    _haruKeyController.dispose();
+    _haruBaseController.dispose();
+    _haruRecTimer?.cancel();
+    _haruRecorder?.dispose();
     _gptLiveExtraController.dispose();
     _gptLiveIdleController.dispose();
     super.dispose();
@@ -686,6 +730,13 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
   Future<void> _save() async {
     await HomeTurboTtsService.saveUrl(_homeTurboUrlController.text);
     await GptLiveSettings.setApiKey(_gptLiveKeyController.text);
+    await LiveVoiceSettings.setGeminiApiKey(_geminiKeyController.text);
+    await LiveVoiceSettings.setMossApiKey(_mossKeyController.text);
+    await LiveVoiceSettings.setHaruApiKey(_haruKeyController.text);
+    await LiveVoiceSettings.setHaruBaseUrl(_haruBaseController.text);
+    await LiveVoiceSettings.setHaruReferencePath(_haruReferencePath);
+    await LiveVoiceSettings.setGeminiVoice(_geminiVoice);
+    await LiveVoiceSettings.setProvider(_liveProvider);
     await GptLiveSettings.setVoice(_gptLiveVoice);
     await GptLiveSettings.setExtraInstructions(_gptLiveExtraController.text);
     await GptLiveSettings.setIdleHangupMinutes(
@@ -805,6 +856,199 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
       ClipboardData(text: VoiceCallHealth.formatForCopy(_callHealth)),
     );
     if (mounted) _showSaved(context, '通话体检已复制');
+  }
+
+  /// 用输入框里还没保存的密钥连一次：只做握手，不通话、不占麦克风。
+  Future<void> _testLiveVoice() async {
+    final key = switch (_liveProvider) {
+      LiveVoiceProvider.gptLive => _gptLiveKeyController.text,
+      LiveVoiceProvider.geminiLive => _geminiKeyController.text,
+      LiveVoiceProvider.mossLive => _mossKeyController.text,
+      LiveVoiceProvider.haruLive => _haruKeyController.text,
+    };
+    setState(() {
+      _liveProbeTesting = true;
+      _liveProbeResult = null;
+    });
+    final result = await LiveVoiceProbe.run(
+      provider: _liveProvider,
+      apiKey: key,
+    );
+    if (!mounted) return;
+    setState(() {
+      _liveProbeTesting = false;
+      _liveProbeResult = result.summary;
+    });
+  }
+
+  /// Haru 的音色靠参考音频克隆：只收 WAV（采样率/声道通话前自动归一）。
+  Future<void> _pickHaruReference() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['wav'],
+      allowMultiple: false,
+    );
+    final path = result?.files.single.path;
+    if (path == null || !mounted) return;
+    setState(() => _haruReferencePath = path);
+  }
+
+  /// 直接录一段 24kHz 单声道 WAV，格式天然合规；180 秒自动停。
+  Future<void> _toggleHaruRecording() async {
+    if (_haruRecording) {
+      _haruRecTimer?.cancel();
+      _haruRecording = false;
+      final path = await _haruRecorder?.stop();
+      if (!mounted) return;
+      setState(() {
+        if (path != null) _haruReferencePath = path;
+      });
+      return;
+    }
+    final dir = await getApplicationDocumentsDirectory();
+    final path =
+        '${dir.path}${Platform.pathSeparator}haru_reference.wav';
+    final recorder = _haruRecorder ??= AudioRecorder();
+    try {
+      await recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.wav,
+          sampleRate: 24000,
+          numChannels: 1,
+          autoGain: true,
+          echoCancel: true,
+          noiseSuppress: true,
+        ),
+        path: path,
+      );
+    } catch (e) {
+      if (mounted) _showSaved(context, '录音没开起来：$e');
+      return;
+    }
+    if (!mounted) {
+      await recorder.stop();
+      return;
+    }
+    setState(() => _haruRecording = true);
+    _haruRecTimer = Timer(const Duration(seconds: 180), () {
+      if (mounted && _haruRecording) _toggleHaruRecording();
+    });
+  }
+
+  Future<void> _loadGeminiVoices() async {
+    final key = _geminiKeyController.text.trim();
+    if (key.isEmpty) {
+      setState(() => _geminiVoicesError = '先填 Gemini API Key，才能拉音色列表。');
+      return;
+    }
+    setState(() {
+      _geminiVoicesLoading = true;
+      _geminiVoicesError = null;
+    });
+    try {
+      final voices = await GeminiVoiceCatalog.listPrebuilt(key);
+      if (!mounted) return;
+      setState(() {
+        _geminiVoices = voices;
+        _geminiVoicesLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _geminiVoicesLoading = false;
+        _geminiVoicesError = '拉音色列表失败：$e';
+      });
+    }
+  }
+
+  List<GeminiVoiceOption> get _filteredGeminiVoices {
+    final all = _geminiVoices ?? const <GeminiVoiceOption>[];
+    final query = _geminiVoiceQuery.trim().toLowerCase();
+    if (query.isEmpty) return all;
+    return [
+      for (final option in all)
+        if (option.id.toLowerCase().contains(query) ||
+            (option.displayName?.toLowerCase().contains(query) ?? false) ||
+            (option.description?.toLowerCase().contains(query) ?? false))
+          option,
+    ];
+  }
+
+  Widget _buildGeminiVoiceSection(BuildContext context) {
+    final small = Theme.of(context).textTheme.bodySmall;
+    final voice = _geminiVoice;
+    final voices = _geminiVoices;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          voice == null ? '声音：模型默认' : '声音：$voice',
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '音色名来自 Google 的预置音色库，点“获取音色列表”现拉现选；不选就用模型默认声音。',
+          style: small,
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            OutlinedButton(
+              onPressed: _geminiVoicesLoading ? null : _loadGeminiVoices,
+              child: Text(_geminiVoicesLoading ? '获取中…' : '获取音色列表'),
+            ),
+            if (voice != null)
+              TextButton(
+                onPressed: () => setState(() => _geminiVoice = null),
+                child: const Text('改回默认'),
+              ),
+          ],
+        ),
+        if (_geminiVoicesError != null) ...[
+          const SizedBox(height: 8),
+          Text(_geminiVoicesError!, style: small),
+        ],
+        if (voices != null) ...[
+          const SizedBox(height: 8),
+          TextField(
+            onChanged: (value) => setState(() => _geminiVoiceQuery = value),
+            decoration: const InputDecoration(
+              labelText: '搜索音色',
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 220,
+            child: ListView.builder(
+              itemCount: _filteredGeminiVoices.length,
+              itemBuilder: (context, index) {
+                final option = _filteredGeminiVoices[index];
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(option.label, overflow: TextOverflow.ellipsis),
+                  subtitle: option.detail.isEmpty
+                      ? null
+                      : Text(
+                          option.detail,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                  trailing: option.id == voice
+                      ? const Icon(Icons.check, size: 18)
+                      : null,
+                  onTap: () => setState(() => _geminiVoice = option.id),
+                );
+              },
+            ),
+          ),
+          Text('共 ${voices.length} 个预置音色，选完记得点保存。', style: small),
+        ],
+      ],
+    );
   }
 
   /// 先查 health，再念一句，显示耗时。地址用输入框里还没保存的值。
@@ -983,27 +1227,58 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'GPT-Live 通话',
+                  '全双工通话',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '直连 OpenAI，按分钟计费（走 API 额度）。',
+                  _liveProvider.injection,
                   style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<LiveVoiceProvider>(
+                  key: ValueKey(_liveProvider),
+                  initialValue: _liveProvider,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: '全双工模型'),
+                  items: [
+                    for (final provider in LiveVoiceProvider.values)
+                      DropdownMenuItem(
+                        value: provider,
+                        child: Text(
+                          '${provider.label}（${provider.modelId}）',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    setState(() {
+                      _liveProvider = value;
+                      _liveProbeResult = null;
+                    });
+                  },
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<CallEngine>(
                   key: ValueKey(_callEngine),
                   initialValue: _callEngine,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: '通话引擎'),
                   items: const [
                     DropdownMenuItem(
                       value: CallEngine.gptLive,
-                      child: Text('GPT-Live'),
+                      child: Text(
+                        '全双工（上面所选模型）',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     DropdownMenuItem(
                       value: CallEngine.classic,
-                      child: Text('原通话（用聊天模型 + 所选声音）'),
+                      child: Text(
+                        '原通话（用聊天模型 + 所选声音）',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ],
                   onChanged: (v) {
@@ -1012,32 +1287,148 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                 ),
                 const SizedBox(height: 12),
                 TextField(
-                  controller: _gptLiveKeyController,
-                  obscureText: true,
-                  decoration:
-                      const InputDecoration(labelText: 'OpenAI API Key'),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _gptLiveVoice,
-                  decoration: const InputDecoration(
-                    labelText: '声音',
-                    helperText: '改完保存，下一通电话生效',
-                  ),
-                  items: [
-                    for (final v in GptLiveProtocol.builtInVoices)
-                      DropdownMenuItem(
-                        value: v,
-                        child: Text(v == GptLiveProtocol.defaultVoice
-                            ? '$v（默认）'
-                            : v),
-                      ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _gptLiveVoice = v);
+                  key: ValueKey('live-key-$_liveProvider'),
+                  controller: switch (_liveProvider) {
+                    LiveVoiceProvider.gptLive => _gptLiveKeyController,
+                    LiveVoiceProvider.geminiLive => _geminiKeyController,
+                    LiveVoiceProvider.mossLive => _mossKeyController,
+                    LiveVoiceProvider.haruLive => _haruKeyController,
                   },
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: switch (_liveProvider) {
+                      LiveVoiceProvider.gptLive => 'OpenAI API Key',
+                      LiveVoiceProvider.geminiLive => 'Gemini API Key',
+                      LiveVoiceProvider.mossLive => 'MOSS API Key',
+                      LiveVoiceProvider.haruLive => 'Haru API Key（platform 控制台创建）',
+                    },
+                  ),
                 ),
                 const SizedBox(height: 12),
+                Row(
+                  children: [
+                    OutlinedButton(
+                      onPressed: _liveProbeTesting ? null : _testLiveVoice,
+                      child: Text(_liveProbeTesting ? '测试中…' : '测试连接'),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _liveProbeResult ?? '只握手不通话，不占麦克风。',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+                if (_liveProvider == LiveVoiceProvider.geminiLive) ...[
+                  const SizedBox(height: 12),
+                  _buildGeminiVoiceSection(context),
+                ],
+                if (_liveProvider == LiveVoiceProvider.mossLive) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'MOSS Live 的音色由模型固定，上游不接受音色参数（传了会直接断开），所以这里没有声音可选。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                if (_liveProvider == LiveVoiceProvider.haruLive) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _haruBaseController,
+                    decoration: const InputDecoration(
+                      labelText: 'Haru 服务地址',
+                      helperText: '留空用官方 api.higurashi.ai/v1',
+                      helperMaxLines: 2,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      OutlinedButton(
+                        onPressed: _haruRecording ? null : _pickHaruReference,
+                        child: const Text('选 WAV'),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: _toggleHaruRecording,
+                        child: Text(_haruRecording ? '停止并保存' : '录一段'),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _haruRecording
+                              ? '录音中…最长 3 分钟'
+                              : _haruReferencePath == null
+                                  ? '还没选：Haru 的音色靠这段音频克隆'
+                                  : _haruReferencePath!
+                                      .split(Platform.pathSeparator)
+                                      .last,
+                          style: Theme.of(context).textTheme.bodySmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '只认 WAV（采样率/声道会自动归一到 24kHz 单声道），3 秒到 3 分钟单人说话；'
+                    'mp3/m4a 请先转 WAV 或直接「录一段」。Haru 只回模型文本，没有用户转写。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                const SizedBox(height: 12),
+                if (_liveProvider == LiveVoiceProvider.gptLive) ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: _gptLiveVoice,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: '声音',
+                      helperText: '只对 GPT-Live 生效，下一通电话换声音',
+                    ),
+                    items: [
+                      for (final v in GptLiveProtocol.builtInVoices)
+                        DropdownMenuItem(
+                          value: v,
+                          child: Text(
+                            v == GptLiveProtocol.defaultVoice
+                                ? '$v（默认）'
+                                : v,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _gptLiveVoice = v);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _gptLiveDelegateModel,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: '后台助手（个人数据 / 资料）',
+                      helperText:
+                          '只对 GPT-Live。手机端助手可查日记、健康、饮食、记账和高驰；gpt-5.6-* 走 OpenAI 联网（另计费）',
+                      helperMaxLines: 2,
+                    ),
+                    items: [
+                      for (final option in delegateModelOptions.entries)
+                        DropdownMenuItem(
+                          value: option.key,
+                          child: Text(
+                            option.value,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() => _gptLiveDelegateModel = value);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 TextField(
                   controller: _gptLiveIdleController,
                   keyboardType: TextInputType.number,
@@ -1048,35 +1439,22 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _gptLiveDelegateModel,
-                  decoration: const InputDecoration(
-                    labelText: '后台助手（个人数据 / 资料）',
-                    helperText:
-                        '选手机端助手可用聊天模型查日记、健康、饮食、记账和高驰；选 gpt-5.6-* 走 OpenAI 联网（另计费）',
-                    helperMaxLines: 2,
-                  ),
-                  items: [
-                    for (final option in delegateModelOptions.entries)
-                      DropdownMenuItem(
-                        value: option.key,
-                        child: Text(option.value),
-                      ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) {
-                      setState(() => _gptLiveDelegateModel = value);
-                    }
-                  },
-                ),
-                const SizedBox(height: 12),
                 TextField(
                   controller: _gptLiveExtraController,
                   minLines: 3,
                   maxLines: 8,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: '通话附加说明',
-                    helperText: '原样加在林埃人设和通话规则后面，只对 GPT-Live 通话生效',
+                    helperText: switch (_liveProvider) {
+                      LiveVoiceProvider.gptLive =>
+                        '加在 instructions 末尾，和林埃身份写在同一段',
+                      LiveVoiceProvider.geminiLive =>
+                        '加在 systemInstruction 末尾，不写进最近聊天',
+                      LiveVoiceProvider.mossLive =>
+                        '加在 instructions 末尾，不写进人设 persona.prompt',
+                      LiveVoiceProvider.haruLive =>
+                        '写进角色卡【情境】末尾，不另开字段',
+                    },
                     helperMaxLines: 2,
                     alignLabelWithHint: true,
                   ),

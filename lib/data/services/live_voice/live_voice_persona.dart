@@ -1,0 +1,243 @@
+/// 一通全双工电话要带上的身份。三家模型共用这份内容，但写入的字段不同。
+class LiveVoiceIdentity {
+  const LiveVoiceIdentity({
+    required this.name,
+    required this.persona,
+    required this.now,
+    this.extra = '',
+    this.callReason = '',
+    this.canDelegate = false,
+    this.canUsePersonalTools = false,
+  });
+
+  final String name;
+  final String persona;
+  final DateTime now;
+  final String extra;
+  final String callReason;
+
+  /// 只有 GPT-Live 有后台委托。Gemini / MOSS 忽略这两项。
+  final bool canDelegate;
+  final bool canUsePersonalTools;
+}
+
+/// MOSS 的人设和通话规则必须分开，多出来的字段会被服务端直接断开。
+class MossPersona {
+  const MossPersona({
+    required this.name,
+    required this.aliases,
+    required this.prompt,
+    required this.instructions,
+  });
+
+  final String name;
+  final List<String> aliases;
+
+  /// 只放身份，不放通话规则。
+  final String prompt;
+
+  /// 只放通话规则和用户补充，不重复身份正文。
+  final String instructions;
+}
+
+/// 把同一份林埃身份收成三家各自要的提示词。
+class LiveVoicePersona {
+  LiveVoicePersona._();
+
+  static const maxIdentityChars = 8000;
+  static const maxInstructionChars = 4000;
+
+  static String identityBlock(LiveVoiceIdentity identity) {
+    final persona = identity.persona.trim().isEmpty
+        ? '（无额外人设）'
+        : identity.persona.trim();
+    return '你是${identity.name}，正在和用户打电话。下面是你的身份设定，完全按它说话和反应。\n'
+        '\n'
+        '$persona';
+  }
+
+  /// GPT-Live 1.1 只有一段 instructions，身份在前，规则在后。
+  static String gptLiveInstructions(LiveVoiceIdentity identity) {
+    final buf = StringBuffer(identityBlock(identity))
+      ..writeln()
+      ..writeln()
+      ..write(callRules(identity, includeDelegation: true));
+    return buf.toString();
+  }
+
+  /// Gemini Live 只有 systemInstruction 能稳定放人设。最近聊天不放进这段。
+  static String geminiSystemInstruction(LiveVoiceIdentity identity) {
+    final buf = StringBuffer(identityBlock(identity))
+      ..writeln()
+      ..writeln()
+      ..write(callRules(identity, includeDelegation: false));
+    return buf.toString();
+  }
+
+  static MossPersona moss(LiveVoiceIdentity identity) {
+    final aliases = identity.name == '林埃' ? const ['i'] : const <String>[];
+    return MossPersona(
+      name: identity.name,
+      aliases: aliases,
+      prompt: _clip(identityBlock(identity), maxIdentityChars),
+      instructions: _clip(
+        callRules(identity, includeDelegation: false),
+        maxInstructionChars,
+      ),
+    );
+  }
+
+  /// Haru 的 system_prompt 是一张角色卡（官方模板的 lead 与字段头）。
+  /// 服务端上限 4000 字；通话规则收进【情境】/ [Situation]，不另开字段。
+  /// 语言是会话级约定：开源实现只把语言体现在卡模板上，hosted 另有 language
+  /// 参数；一通电话一种语言，不支持对话中自由切换。
+  static const maxHaruCardChars = 4000;
+
+  static String haruCard(
+    LiveVoiceIdentity identity, {
+    int? maxChars,
+    String language = 'zh',
+  }) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final now = identity.now;
+    final time =
+        '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
+    final persona = identity.persona.trim().isEmpty
+        ? (language == 'en' ? '(no extra persona)' : '（无额外人设）')
+        : _clip(identity.persona.trim(), 2600);
+    final en = language == 'en';
+    final situation = StringBuffer();
+    if (en) {
+      situation
+        ..writeln('A live voice phone call. It is now $time (user local time).')
+        ..writeln(
+          'Reply in natural spoken English with short sentences, like a real '
+          'phone call; fillers and pauses are fine. Use English only for this '
+          'call, even if the user mixes in other languages.',
+        )
+        ..writeln('If the user says they want to hang up, say a short goodbye.');
+      if (identity.callReason.trim().isNotEmpty) {
+        situation
+          ..writeln(
+            'This is a bedtime call you placed to the user: it is late and the '
+            'bedside camera found them still awake.',
+          )
+          ..writeln('Reason: ${identity.callReason.trim()}')
+          ..writeln(
+            'You speak first once connected. Gently but firmly nudge the user '
+            'to put the phone down and sleep; coaxing or a little playful '
+            'scolding both fit your persona.',
+          )
+          ..writeln(
+            'If the user says they will sleep right away, give one or two '
+            'reminders, say good night and let them hang up; do not drag on.',
+          )
+          ..writeln(
+            'If something is on their mind, keep them company for a few words '
+            'first, then slowly guide them to lie down.',
+          );
+      }
+    } else {
+      situation
+        ..writeln('一通实时语音电话。现在是 $time（用户本地时间）。')
+        ..writeln('用自然口语的中文短句回应，像真人打电话，可以有语气词和停顿；本次通话只用中文。')
+        ..writeln('用户说要挂了，就简短道别。');
+      if (identity.callReason.trim().isNotEmpty) {
+        situation
+          ..writeln('这是你主动打给用户的催睡电话：已经很晚了，床头的摄像头发现用户还醒着。')
+          ..writeln('起因：${identity.callReason.trim()}')
+          ..writeln('接通后你先开口。温柔但坚定地催用户放下手机去睡觉，可以撒娇、可以小小地凶一下，按你的人设来。')
+          ..writeln('用户说马上睡，就叮嘱一两句、道晚安后让对方挂电话；不要拖着聊。')
+          ..writeln('用户有心事睡不着，就先陪着说几句，再慢慢引导去躺下。');
+      }
+    }
+    if (identity.extra.trim().isNotEmpty) {
+      situation.writeln(identity.extra.trim());
+    }
+    final card = StringBuffer();
+    if (en) {
+      card
+        ..writeln(
+          'You are the person described below, talking with the other person '
+          'by voice.',
+        )
+        ..writeln('[Your Persona]')
+        ..writeln(persona)
+        ..writeln('[Your Name]')
+        ..writeln(identity.name)
+        ..writeln('[Your Backchannels]')
+        ..writeln('moderate')
+        ..writeln("[The Other Person's Name]")
+        ..writeln('the user')
+        ..writeln('[Relationship]')
+        ..writeln('close friends, an intimate companion relationship')
+        ..writeln('[Situation]')
+        ..write(situation.toString().trim());
+    } else {
+      card
+        ..writeln('你是下面描述的人物，正在和对方进行语音对话。')
+        ..writeln('【你的人物设定】')
+        ..writeln(persona)
+        ..writeln('【你的名字】')
+        ..writeln(identity.name)
+        ..writeln('【你的附和】')
+        ..writeln('适量')
+        ..writeln('【对方的名字】')
+        ..writeln('用户')
+        ..writeln('【关系】')
+        ..writeln('熟悉的朋友，亲密的陪伴关系')
+        ..writeln('【情境】')
+        ..write(situation.toString().trim());
+    }
+    return _clip(card.toString(), maxChars ?? maxHaruCardChars);
+  }
+
+  /// 通话怎么说。身份正文不在这里，避免 MOSS 把人设和规则糊在一个字段里。
+  static String callRules(
+    LiveVoiceIdentity identity, {
+    required bool includeDelegation,
+  }) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final now = identity.now;
+    final time =
+        '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
+    final buf = StringBuffer()
+      ..writeln('## 通话规则')
+      ..writeln('- 现在是 $time（用户本地时间）。')
+      ..writeln('- 这是语音通话：用自然口语的中文，短句，像真人打电话，可以有语气词和停顿。')
+      ..writeln('- 用户换成哪种语言，你就跟着用哪种语言。')
+      ..writeln('- 之前的聊天记录已经给你了，接着那些内容自然聊，不要复述。')
+      ..writeln('- 用户说要挂了，就简短道别。');
+    if (includeDelegation && identity.canDelegate) {
+      if (identity.canUsePersonalTools) {
+        buf.writeln(
+          '- 用户问到自己的日记、日摘要、学习进度、饮食、记账、心率或高驰睡眠/运动记录时，交给后台去查，先自然地应一声；拿到结果再用你自己的话说，查不到就直说，不要编。',
+        );
+      } else {
+        buf.writeln(
+          '- 用户问到需要查最新信息、核对事实或仔细想的问题时，交给后台去查，先自然地应一声；拿到结果再用你自己的话说，不要编。',
+        );
+      }
+    }
+    if (identity.callReason.trim().isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('## 这通电话')
+        ..writeln('- 这是你主动打给用户的催睡电话：已经很晚了，床头的摄像头发现用户还醒着。')
+        ..writeln('- 起因：${identity.callReason.trim()}')
+        ..writeln('- 接通后你先开口。温柔但坚定地催用户放下手机去睡觉，可以撒娇、可以小小地凶一下，按你的人设来。')
+        ..writeln('- 用户说马上睡，就叮嘱一两句、道晚安后让对方挂电话；不要拖着聊。')
+        ..writeln('- 用户有心事睡不着，就先陪着说几句，再慢慢引导去躺下。');
+    }
+    if (identity.extra.trim().isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('## 用户补充说明')
+        ..writeln(identity.extra.trim());
+    }
+    return buf.toString();
+  }
+
+  static String _clip(String text, int max) =>
+      text.length <= max ? text : text.substring(0, max);
+}

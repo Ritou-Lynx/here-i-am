@@ -1,3 +1,73 @@
+## 2026-12-09 Haru 真机诊断：events 通道静默、静音看门狗误判、多通道回归回退
+- 真机日志证实：hosted 的 events DataChannel（negotiated id=4）open 但全程不送消息，无字幕是服务端行为；音频 track 独立可用，通话效果用户认可。
+- 早前"沉默 10 秒被挂"实为本地 5 分钟静音看门狗：无事件则转写恒空、被判整通没人说话而到点挂断。GptLiveCall 空闲 tick 加保险：Haru 一条事件都没收到时不做静音判定。
+- 曾同 label 多开 negotiated 0–4 想接住事件：回归（Dart 回调全哑、模型几分钟后停答），已回退单 id=4；协议注释标明同 label 多开禁止。
+- 保留诊断日志与 6 秒 ready 兜底；"聊两三分钟模型停答"待后台全量 logcat 录制复测，区分服务端停流与客户端断链。
+- 全量 logcat + 10 秒链路采样定案：停答时上行包与麦克风电平正常、ICE rtt 65–95ms，下行包数归零约 45 秒后服务端拆链 → hosted 服务端停发/中断，非客户端接入或网络问题；切后台后麦克风未被静音（REC 电平正常），后台关联属巧合。
+- 新增下行静默看门狗：上行在发且下行连续 3 个采样（30 秒）0 包 → 报"服务端停止发送音频"收尾，不再干等 ICE 自断；analyze 0、守护测试过、构建覆盖安装真机。
+- 语言改会话级钉死：`HaruLiveProtocol.callLanguage='en'` 试用英语，角色卡换官方 en 模板（lead/字段头/情境英文化，含催睡段）；zh 卡去掉"跟随用户换语言"改为本次只用中文。开源实现语言只体现在卡模板、hosted 另有 language 参数，均不支持对话中自由切换。16 项 Haru 单测过、构建覆盖安装真机；经用户授权提交（仅 Haru 相关路径）。
+- 验证：改动路径 `flutter analyze` 无问题（退出码 0）；守护测试 3 项过；回退版构建覆盖安装 SM-S9110 并拉起。
+
+---
+
+## 2026-12-09 安装含 Haru hosted 接入的构建
+- 用 `scripts/install_hereiam_v3.ps1` 构建并覆盖安装到 SM-S9110：`hereIAmV3` debug，versionCode 113 / 1.0.30，APK SHA-256 `840772A65AD784303420417E6A3B338A50C8F98439BB180893378133A970E1A9`，App 已拉起。
+- 守护测试 3 项通过；Gradle 206.8s，只报既有 NDK/KGP 警告。Haru 真机接通仍未验证：需要先在设置里填 Key、选/录参考音频。
+
+---
+
+## 2026-12-09 按 hosted 官方文档校准 Haru 接入（Realtime multipart + REST 挂断）
+- 用户贴出官方 Endpoints 与 Character/voice 文档：base 改 `https://api.higurashi.ai/v1`（Bearer）。呼叫走 Realtime 路 `POST /v1/realtime/calls`：multipart 四 part（sdp、session、reference_audio、reference_card，音频在 session 后、文本 part 无文件名），201 body 是 answer SDP、Location 头给呼叫 id；挂断改 `POST .../hangup`（204/404/503 都视为已结束），不再发开源服务端的 session.end。
+- 参考音频硬要求 WAV 单声道 24kHz 16-bit：新增 `haru_reference_audio.dart` 纯 Dart 归一（PCM/float 解码→混单声道→线性重采样→超长按尾部裁）；设置页选择器限 wav，新增「录一段」用 record 直录合规 WAV（24kHz 单声道、180 秒自动停）。
+- 通话前先 `POST /realtime/reference-audio-limits` 拿时长/体积/人设字数上限，角色卡按 persona_max_chars 裁剪；自检改 `GET /realtime/defaults`（验密钥和租户权限，不建呼叫不占额度）。
+- session 只发 instructions（中文角色卡）+ language=zh，model 省略用平台默认；带 reference_audio 时不发 voice/character（文档 Constraints）。Live 路与租户角色/音色库不实现：随呼叫克隆用不到。
+- 验证：改动路径 `flutter analyze` 无问题（退出码 0）；15 项 Haru 单测（含 multipart 结构、Location 解析、WAV 归一）+ 21 项回归全过（退出码 0）。events 通道仍沿用开源 negotiated id=4 约定（hosted 文档未另述），待真机验证；未构建安装。
+
+---
+
+## 2026-12-09 全双工通话接入 Haru-122B（higurashi hosted beta）
+- 新增第四个全双工模型 Haru 122B（`haru-122b-a10b-preview`）。本地 4090 跑 122B 已证实不可实时（cuBLAS 回退 64.6s/帧），改走官方 hosted API。
+- 传输选 WebRTC 而非官方 WebSocket：WS 路要 Ogg/Opus 封装和原生 Opus 库，WebRTC 让已有的 flutter_webrtc 原生编解码，零新增依赖。信令按开源服务端：上传参考音频 → 建会话 → offer/answer，events 通道（negotiated id=4）收 session.ready/text/error/session.done。
+- 新增 `haru_live_protocol.dart`（REST+信令+事件解析）与 `haru_duplex_call.dart`（通话引擎，回调面与 PcmDuplexCall 一致）；GptLiveCall 增加 haru 分支，静音/扬声器/释放/空闲挂断共用原有收尾。
+- 人设渲染成官方中文角色卡（lead+字段头，≤4000 字），通话规则和催睡「先开口」收进【情境】；Haru 只回模型文本、没有用户转写，也不接受文本插话，转写按 2 秒静默切轮。
+- 设置页加 Haru 密钥（可空，兼容自建无鉴权）、服务地址（默认 platform.higurashi.ai）、参考音频选择（file_picker，3 秒–3 分钟单人，通话前上传，音色靠它克隆）；「测试连接」走 GET /api/ready，不建会话不占额度。
+- 验证：改动路径 `flutter analyze` 无问题（退出码 0）；新增 9 项 Haru 单测 + live_voice 既有 21 项回归全过（退出码 0）。hosted 平台真实鉴权/协议未确认（文档在登录后的控制台），按开源协议+可配置地址/Bearer 实现；未构建安装，真机未验证。
+
+---
+
+## 2026-12-08 连接自检认出 HTTP 402（计费/配额）并读出服务端拒绝原因
+- 手机上「测试连接」返回 `HTTP status code 402`：握手已经到达服务端，是服务端在计费/配额层拒绝，不是网络或参数问题。
+- 自检改为按 HTTP 状态码精确分类：402 归「账户余额或额度不足」（新 stage `billing`），401/403 密钥、400/404/429 被拒、5xx 服务端；不再靠文本里含不含数字去猜。
+- 握手被状态码拒绝时，用同一地址和密钥再发一次普通 HTTP 请求，把服务端响应体（截到 300 字）附在原因后面；不带会话动作，不建立会话，不触发按连接时长计费，读不到就跳过。
+- 真实通话路径共用同一套说法，402 也会显示中文原因。
+- 验证：`flutter analyze lib/data/services/live_voice test/data/services/live_voice` 无问题（退出码 0）；live_voice / gpt_live 59 项单测通过，含 4 项新的状态码分类测试。未重新构建安装，手机上仍是 12-08 那一版。
+
+---
+
+## 2026-12-08 安装含全双工改动的构建
+- 用专用脚本 `scripts/install_hereiam_v3.ps1` 构建并覆盖安装到 SM S9110：`hereIAmV3` debug，versionCode 113 / 1.0.30，APK SHA-256 `05507FCFF07B1B7C098275D67A128B544198074A3B698CF772E1686B9288B0D7`，App 已拉起。
+- 构建前关键修复守护测试通过；Gradle 只报既有的 NDK 版本和 KGP 迁移警告，不影响构建。Gemini / MOSS 接通仍未验证。
+
+---
+
+## 2026-12-07 全双工设置页：修窄屏溢出、加连接自检和 Gemini 音色
+- 设置页四个下拉（模型、引擎、GPT-Live 声音、后台助手）改成占满可用宽度并省略超长文字。320dp + 1.5 倍字号下复现出「RenderFlex overflowed by 150 pixels」，修复后不再溢出。
+- 同一处写法顺手修到另外四个设置页：模型服务（类型下拉）、模型配置编辑、图像生成、位置上下文；Agent 模型分配和任务模型分配本来就有宽度约束，只确认未改。
+- 全双工通话新增「测试连接」：用输入框里还没保存的密钥只做握手，不占麦克风；MOSS 走 attach_session → session.update，Gemini 走 setup，失败按域名/密钥/参数/超时给中文原因。
+- Gemini Live 4 增加音色选择：现拉 Google 预置音色列表（`GET /v1beta/voices?type=prebuilt`），选中写进 `generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`；MOSS 上游不接受音色参数，页面写明原因。
+- 没接通就失败的通话现在也会写进「上次通话」，之前这类尝试不留痕迹。
+- PcmDuplexCall 接不通时自己收干净音频会话和连接，底层异常统一翻成中文。
+- 验证：改动路径 `flutter analyze` 无问题；live_voice / gpt_live 55 项单测与设置页布局测试通过。Gemini / MOSS 真机接通仍未验证。
+
+---
+
+## 2026-12-07 全双工通话可换 GPT-Live 1.1 / Gemini Live 4 / MOSS Live
+- 设置 → 语音播放里增加全双工模型。默认 GPT-Live 1.1（`gpt-live-1.1`；`gpt-live-1` 将于 2027-06-01 停用，会话接口不变）。另可切 Gemini Live 4（`gemini-4-live`）和 MOSS Live（`moss-live-1.0`），密钥分开存。
+- 林埃身份仍用聊天那一份。GPT-Live 把身份和通话规则合成 `instructions`；Gemini 写进 `systemInstruction`，最近聊天单独作为对话轮次；MOSS 只把身份放进 `persona.prompt`，规则放进 `instructions`，不传音色。
+- Gemini / MOSS 走 WebSocket PCM，还没在真机上打通过。手机上的包仍是 11-08 那次安装，这次改动也还没构建。
+
+---
+
 ## 2026-11-22 M2 周/月摘要与 GPT-Live 客户端工具委托（#124、#125）
 - #124（时间金字塔 M2）：`tools/life_digest/` 新增周摘要（`weeks/YYYY-Www.json`，周一 05:00 汇总上周日定稿，支持补跑）与月摘要（`months/YYYY-MM.json`，每月 1 日 05:30 汇总）；`tools/i_remote_mcp/life_digest.mjs` 的 `life_digest` 扩展 `period=day|week|month` 查询，开场快照在 600 字预算内附带近期周主线；候选 server 哈希更新为 `e03998c9`。Node 套件 350 通过、0 失败，CI 全绿。待部署到备用机生产。
 - #125（GPT-Live 客户端委托接工具）：支持 `delegation: {type: "client"}`，通话中接住 `session.delegation.created` 后由手机端 `GptLiveClientDelegate` 复用 App 聊天模型调用只读工具（`i_query` 10 项 + COROS），经 `session.commentary.append` 喂回语音转述；设置默认改为「手机端助手」（保留 OpenAI Responses 联网与不委托）；顺手修复 #119 中 `i_mcp_query_tool.dart` 缺失 `parameterMode: ToolParameterMode.object` 的问题。定向单测 57/57 通过，CI 全绿。

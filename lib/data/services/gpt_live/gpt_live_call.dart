@@ -10,6 +10,12 @@ import 'package:memex/data/services/persona_chat_service.dart';
 import 'package:memex/utils/logger.dart';
 import 'package:memex/utils/user_storage.dart';
 
+import 'package:memex/data/services/live_voice/haru_duplex_call.dart';
+import 'package:memex/data/services/live_voice/live_voice_persona.dart';
+import 'package:memex/data/services/live_voice/live_voice_provider.dart';
+import 'package:memex/data/services/live_voice/live_voice_settings.dart';
+import 'package:memex/data/services/live_voice/pcm_duplex_call.dart';
+
 import 'gpt_live_client_delegate.dart';
 import 'gpt_live_idle_watch.dart';
 import 'gpt_live_protocol.dart';
@@ -17,7 +23,7 @@ import 'gpt_live_settings.dart';
 
 enum GptLiveCallPhase { idle, connecting, live, ending, ended, failed }
 
-/// GPT-Live 备选通话：WebRTC 直连 OpenAI，手机端持 key。
+/// 全双工通话。GPT-Live 1.1 走 WebRTC；Gemini Live 4 和 MOSS Live 走 WebSocket PCM。
 ///
 /// 第一版只跑在前台（通话页开着时），不进前台服务 isolate；挂断后把转写按轮写回聊天记录。
 /// 人设和最近聊天记录在建会话时注入（instructions + input）；若开启手机端委托（`client`），
@@ -49,6 +55,7 @@ class GptLiveCall extends ChangeNotifier {
 
   GptLiveCallPhase phase = GptLiveCallPhase.idle;
   String? characterName;
+  String sourceLabel = LiveVoiceProvider.gptLive.label;
   String? _characterAvatar;
   String? error;
   bool muted = false;
@@ -64,6 +71,8 @@ class GptLiveCall extends ChangeNotifier {
 
   RTCPeerConnection? _pc;
   RTCDataChannel? _dc;
+  PcmDuplexCall? _pcm;
+  HaruDuplexCall? _haru;
   MediaStream? _mic;
   Completer<void>? _closed;
   bool _persisted = false;
@@ -80,6 +89,17 @@ class GptLiveCall extends ChangeNotifier {
     if (phase != GptLiveCallPhase.idle) return;
     _setPhase(GptLiveCallPhase.connecting);
     try {
+      final provider = await LiveVoiceSettings.getProvider();
+      sourceLabel = provider.label;
+      notifyListeners();
+      if (provider != LiveVoiceProvider.gptLive) {
+        if (provider == LiveVoiceProvider.haruLive) {
+          await _startHaru();
+        } else {
+          await _startPcm(provider);
+        }
+        return;
+      }
       final apiKey = await GptLiveSettings.getApiKey();
       if (apiKey == null) {
         throw const GptLiveException(
@@ -180,15 +200,152 @@ class GptLiveCall extends ChangeNotifier {
       _setPhase(GptLiveCallPhase.live);
       _startIdleWatch(idleHangupMinutes);
     } on GptLiveException catch (e) {
+      if (phase != GptLiveCallPhase.connecting) return;
       _fail(e.detail ?? e.code);
     } catch (e, st) {
+      if (phase != GptLiveCallPhase.connecting) return;
       _log.warning('start failed: $e\n$st');
       _fail(e.runtimeType.toString());
     }
   }
 
+  Future<void> _startPcm(LiveVoiceProvider provider) async {
+    final apiKey = provider == LiveVoiceProvider.geminiLive
+        ? await LiveVoiceSettings.getGeminiApiKey()
+        : await LiveVoiceSettings.getMossApiKey();
+    if (apiKey == null) {
+      throw GptLiveException(
+        'no_api_key',
+        provider == LiveVoiceProvider.geminiLive
+            ? '先在 设置 → 语音播放 里填 Gemini API Key'
+            : '先在 设置 → 语音播放 里填 MOSS API Key',
+      );
+    }
+    final idleHangupMinutes = await GptLiveSettings.getIdleHangupMinutes();
+    final identity = await _callIdentity();
+    _pcm = PcmDuplexCall(
+      provider: provider,
+      apiKey: apiKey,
+      identity: identity,
+      history: await _loadHistory(),
+      voiceName: provider == LiveVoiceProvider.geminiLive
+          ? await LiveVoiceSettings.getGeminiVoice()
+          : null,
+      onTranscript: _onPcmTranscript,
+      onLive: () {},
+      onFailed: (message) {
+        if (phase == GptLiveCallPhase.connecting ||
+            phase == GptLiveCallPhase.live) {
+          _fail(message);
+        }
+      },
+      onRemoteClose: () {
+        if (phase == GptLiveCallPhase.live) {
+          unawaited(hangUp(reason: 'ended:remote'));
+        } else if (phase == GptLiveCallPhase.connecting) {
+          _fail('连接断开了');
+        }
+      },
+    );
+    await _pcm!.start();
+    if (phase != GptLiveCallPhase.connecting) return;
+    startedAt = DateTime.now();
+    _setPhase(GptLiveCallPhase.live);
+    _startIdleWatch(idleHangupMinutes);
+  }
+
+  /// PCM / Haru 两条连接共用的身份：和 App 聊天同一份林埃人设。
+  Future<LiveVoiceIdentity> _callIdentity() async {
+    final userId = await UserStorage.getUserId();
+    final character = userId == null
+        ? null
+        : await CharacterService.instance.getCharacter(userId, characterId);
+    characterName = character?.name;
+    _characterAvatar = character?.avatar;
+    return LiveVoiceIdentity(
+      name: character?.name ?? '林埃',
+      persona: CompanionPersonaPromptBuilder.build(
+        character ??
+            CharacterModel(
+              id: characterId,
+              name: '林埃',
+              tags: const [],
+              enabled: true,
+            ),
+      ),
+      now: DateTime.now(),
+      extra: await GptLiveSettings.getExtraInstructions(),
+      callReason: callReason,
+    );
+  }
+
+  /// Haru：REST 上传参考音频 + 建会话，再走 WebRTC。密钥可空（自建无鉴权服务）。
+  Future<void> _startHaru() async {
+    final referencePath = await LiveVoiceSettings.getHaruReferencePath();
+    if (referencePath == null) {
+      throw const GptLiveException(
+        'no_reference',
+        '先在 设置 → 语音播放 里给 Haru 选一段参考音频（3 秒以上单人说话）',
+      );
+    }
+    final idleHangupMinutes = await GptLiveSettings.getIdleHangupMinutes();
+    _haru = HaruDuplexCall(
+      apiKey: await LiveVoiceSettings.getHaruApiKey() ?? '',
+      baseUrl: await LiveVoiceSettings.getHaruBaseUrl() ?? '',
+      identity: await _callIdentity(),
+      referencePath: referencePath,
+      onTranscript: _onPcmTranscript,
+      onLive: () {},
+      onFailed: (message) {
+        if (phase == GptLiveCallPhase.connecting ||
+            phase == GptLiveCallPhase.live) {
+          _fail(message);
+        }
+      },
+      onRemoteClose: () {
+        if (phase == GptLiveCallPhase.live) {
+          unawaited(hangUp(reason: 'ended:remote'));
+        } else if (phase == GptLiveCallPhase.connecting) {
+          _fail('连接断开了');
+        }
+      },
+    );
+    await _haru!.start();
+    if (phase != GptLiveCallPhase.connecting) return;
+    startedAt = DateTime.now();
+    _setPhase(GptLiveCallPhase.live);
+    _startIdleWatch(idleHangupMinutes);
+  }
+
+  void _onPcmTranscript({
+    required bool fromUser,
+    required String text,
+    required bool replace,
+    required bool forceNew,
+  }) {
+    if (text.isEmpty) return;
+    _idleWatch?.recordTranscript(DateTime.now(), fromUser: fromUser);
+    transcript.addFlexible(
+      fromUser: fromUser,
+      text: text,
+      replace: replace,
+      forceNew: forceNew,
+    );
+    notifyListeners();
+  }
+
   Future<void> setMuted(bool value) async {
     muted = value;
+    if (_haru != null) {
+      _haru!.setMuted(value);
+      notifyListeners();
+      return;
+    }
+    if (_pcm != null) {
+      _pcm!.setMuted(value);
+      notifyListeners();
+      return;
+    }
     for (final t in _mic?.getAudioTracks() ?? const <MediaStreamTrack>[]) {
       t.enabled = !value;
     }
@@ -197,6 +354,16 @@ class GptLiveCall extends ChangeNotifier {
 
   Future<void> setSpeaker(bool value) async {
     speakerOn = value;
+    if (_haru != null) {
+      await _haru!.setSpeaker(value);
+      notifyListeners();
+      return;
+    }
+    if (_pcm != null) {
+      await _pcm!.setSpeaker(value);
+      notifyListeners();
+      return;
+    }
     try {
       await Helper.setSpeakerphoneOn(value);
     } catch (_) {}
@@ -225,12 +392,14 @@ class GptLiveCall extends ChangeNotifier {
   }
 
   Future<void> _recordEnd() async {
-    if (_recorded || startedAt == null) return;
+    if (_recorded) return;
     _recorded = true;
+    final start = startedAt;
     try {
       await GptLiveSettings.setLastCallRecord(GptLiveCallRecord(
-        startedAt: startedAt!,
-        seconds: DateTime.now().difference(startedAt!).inSeconds,
+        // 没接通就失败也要留一条，否则设置页看不到这次为什么没打出去。
+        startedAt: start ?? DateTime.now(),
+        seconds: start == null ? 0 : DateTime.now().difference(start).inSeconds,
         reason: _endReason ?? 'unknown',
         serverError: _lastServerError,
       ));
@@ -387,6 +556,8 @@ class GptLiveCall extends ChangeNotifier {
       lastTranscriptAt: DateTime.now(),
     );
     _idleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      // Haru 一条事件都没收到时转写恒空，静音看门狗会误判整通没人说话。
+      if (_haru != null && !_haru!.hasEvents) return;
       switch (_idleWatch?.evaluate(DateTime.now())) {
         case GptLiveIdleAction.prompt:
           _sendIdlePrompt();
@@ -400,6 +571,12 @@ class GptLiveCall extends ChangeNotifier {
   }
 
   void _sendIdlePrompt() {
+    // Haru 的 events 通道插不进文本，静音超时只走自动挂断，不发提示。
+    if (_haru != null) return;
+    if (_pcm != null) {
+      _pcm!.speakCue('对方已经好几分钟没说话了。轻声问一句还在不在，如果没回应你就说先挂了。');
+      return;
+    }
     final dc = _dc;
     if (dc == null || dc.state != RTCDataChannelState.RTCDataChannelOpen) {
       return;
@@ -478,6 +655,24 @@ class GptLiveCall extends ChangeNotifier {
   }
 
   Future<void> _release() async {
+    final haru = _haru;
+    _haru = null;
+    if (haru != null) {
+      try {
+        await haru.hangUp();
+      } catch (e) {
+        _log.warning('haru release failed: $e');
+      }
+    }
+    final pcm = _pcm;
+    _pcm = null;
+    if (pcm != null) {
+      try {
+        await pcm.hangUp();
+      } catch (e) {
+        _log.warning('pcm release failed: $e');
+      }
+    }
     _isClientDelegation = false;
     _inFlightDelegations.clear();
     _cancelledDelegations.clear();
@@ -532,7 +727,7 @@ class GptLiveCall extends ChangeNotifier {
     super.dispose();
   }
 
-  /// 通话用的前端提示词：人设 + 通话说话规则。
+  /// 通话用的前端提示词：人设 + 通话说话规则。GPT-Live 把两段合成一条 instructions。
   @visibleForTesting
   static String buildInstructions({
     required String name,
@@ -543,47 +738,14 @@ class GptLiveCall extends ChangeNotifier {
     bool canDelegate = false,
     bool canUsePersonalTools = false,
   }) {
-    String two(int n) => n.toString().padLeft(2, '0');
-    final time =
-        '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
-    final buf = StringBuffer()
-      ..writeln('你是$name，正在和用户打电话。下面是你的身份设定，完全按它说话和反应。')
-      ..writeln()
-      ..writeln(persona.trim().isEmpty ? '（无额外人设）' : persona.trim())
-      ..writeln()
-      ..writeln('## 通话规则')
-      ..writeln('- 现在是 $time（用户本地时间）。')
-      ..writeln('- 这是语音通话：用自然口语的中文，短句，像真人打电话，可以有语气词和停顿。')
-      ..writeln('- 用户换成哪种语言，你就跟着用哪种语言。')
-      ..writeln('- 之前的聊天记录已经给你了，接着那些内容自然聊，不要复述。')
-      ..writeln('- 用户说要挂了，就简短道别。');
-    if (canDelegate) {
-      if (canUsePersonalTools) {
-        buf.writeln(
-          '- 用户问到自己的日记、日摘要、学习进度、饮食、记账、心率或高驰睡眠/运动记录时，交给后台去查，先自然地应一声；拿到结果再用你自己的话说，查不到就直说，不要编。',
-        );
-      } else {
-        buf.writeln(
-          '- 用户问到需要查最新信息、核对事实或仔细想的问题时，交给后台去查，先自然地应一声；拿到结果再用你自己的话说，不要编。',
-        );
-      }
-    }
-    if (callReason.trim().isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('## 这通电话')
-        ..writeln('- 这是你主动打给用户的催睡电话：已经很晚了，床头的摄像头发现用户还醒着。')
-        ..writeln('- 起因：${callReason.trim()}')
-        ..writeln('- 接通后你先开口。温柔但坚定地催用户放下手机去睡觉，可以撒娇、可以小小地凶一下，按你的人设来。')
-        ..writeln('- 用户说马上睡，就叮嘱一两句、道晚安后让对方挂电话；不要拖着聊。')
-        ..writeln('- 用户有心事睡不着，就先陪着说几句，再慢慢引导去躺下。');
-    }
-    if (extra.trim().isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('## 用户补充说明')
-        ..writeln(extra.trim());
-    }
-    return buf.toString();
+    return LiveVoicePersona.gptLiveInstructions(LiveVoiceIdentity(
+      name: name,
+      persona: persona,
+      now: now,
+      extra: extra,
+      callReason: callReason,
+      canDelegate: canDelegate,
+      canUsePersonalTools: canUsePersonalTools,
+    ));
   }
 }
