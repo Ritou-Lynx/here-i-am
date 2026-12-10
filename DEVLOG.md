@@ -1,3 +1,13 @@
+## 2026-12-11 Haru 收尾：语言显式选择、双声音定案服务端双开场、用户决定放弃
+- 设置加"通话语言"下拉（zh/en，存 LiveVoiceSettings，下一通生效）；_startHaru 读取传入 HaruDuplexCall（卡模板 + session.language）；en 卡加"人设可为中文但必须说英语"显式约束；17 项单测过。
+- 取证日志证实 call language=en 与英文卡已发送、模型仍全程中文 → hosted 不落实 language / 内容侧语言带跑，客户端排除。
+- 双声音定案：音频流在 pc connected（1–2 秒）即 flowing，UI 计时到 6 秒兜底 ready 才走；ready 时客户端不发任何东西（onLive 空），"第二遍开场"为服务端行为，两遍开场重叠即双声音。
+- 用户决定放弃 Haru beta：中文 ASR 差、回合混乱、语言不生效、会话中途停发、双开场。接入代码保留（9cca8b5c），官方修好后可重接；录制已停；收尾改动（语言选择/取证日志/en 卡）未 commit 待授权。
+- 验证：analyze 0、17 项 Haru 单测 + 守护测试过、构建覆盖安装真机。
+- 阶段性提交收尾批：语言下拉、取证日志（call language/card head、10 秒 stats）、en 卡显式约束与单测。明日计划：Haru-4B 本地路线（412 开机跑 bf16 开源 server，或笔记本 speech.cpp GGUF），demo 先试手感；接 App 需开源协议兼容分支（/api/session 路，与 hosted v1 不同），待做。
+
+---
+
 ## 2026-12-09 Haru 真机诊断：events 通道静默、静音看门狗误判、多通道回归回退
 - 真机日志证实：hosted 的 events DataChannel（negotiated id=4）open 但全程不送消息，无字幕是服务端行为；音频 track 独立可用，通话效果用户认可。
 - 早前"沉默 10 秒被挂"实为本地 5 分钟静音看门狗：无事件则转写恒空、被判整通没人说话而到点挂断。GptLiveCall 空闲 tick 加保险：Haru 一条事件都没收到时不做静音判定。

@@ -586,6 +586,7 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
   String? _provider;
   String? _geminiVoice;
   String? _haruReferencePath;
+  String _haruLanguage = 'en';
   bool _haruRecording = false;
   AudioRecorder? _haruRecorder;
   Timer? _haruRecTimer;
@@ -626,6 +627,7 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
       LiveVoiceSettings.getHaruApiKey(),
       LiveVoiceSettings.getHaruBaseUrl(),
       LiveVoiceSettings.getHaruReferencePath(),
+      LiveVoiceSettings.getHaruLanguage(),
     ]);
     if (!mounted) return;
     _elevenLabsController.text = values[1] as String? ?? '';
@@ -650,6 +652,7 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     _haruKeyController.text = values[19] as String? ?? '';
     _haruBaseController.text = values[20] as String? ?? '';
     _haruReferencePath = values[21] as String?;
+    _haruLanguage = values[22] as String;
     _callHealth = await VoiceCallHealth.instance.load();
     await _loadNudge();
     if (!mounted) return;
@@ -735,6 +738,7 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     await LiveVoiceSettings.setHaruApiKey(_haruKeyController.text);
     await LiveVoiceSettings.setHaruBaseUrl(_haruBaseController.text);
     await LiveVoiceSettings.setHaruReferencePath(_haruReferencePath);
+    await LiveVoiceSettings.setHaruLanguage(_haruLanguage);
     await LiveVoiceSettings.setGeminiVoice(_geminiVoice);
     await LiveVoiceSettings.setProvider(_liveProvider);
     await GptLiveSettings.setVoice(_gptLiveVoice);
@@ -1332,6 +1336,24 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                   ),
                 ],
                 if (_liveProvider == LiveVoiceProvider.haruLive) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _haruLanguage,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: '通话语言',
+                      helperText: '会话级约定：一通电话一种语言，下一通生效；'
+                          '不支持对话中自由切换',
+                      helperMaxLines: 2,
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'zh', child: Text('中文（zh）')),
+                      DropdownMenuItem(value: 'en', child: Text('English（en）')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _haruLanguage = v);
+                    },
+                  ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _haruBaseController,

@@ -294,6 +294,7 @@ class GptLiveCall extends ChangeNotifier {
       baseUrl: await LiveVoiceSettings.getHaruBaseUrl() ?? '',
       identity: await _callIdentity(),
       referencePath: referencePath,
+      language: await LiveVoiceSettings.getHaruLanguage(),
       onTranscript: _onPcmTranscript,
       onLive: () {},
       onFailed: (message) {

@@ -239,6 +239,7 @@ void main() {
     expect(card, contains('[Your Backchannels]\nmoderate'));
     expect(card, contains('[Situation]'));
     expect(card, contains('Use English only for this call'));
+    expect(card, contains('Speak English regardless'));
     expect(card, contains('call me Orange'));
     expect(card, isNot(contains('【')));
     final nudge = LiveVoicePersona.haruCard(
@@ -279,6 +280,17 @@ void main() {
     await LiveVoiceSettings.setHaruReferencePath(null);
     expect(await LiveVoiceSettings.getHaruBaseUrl(), isNull);
     expect(await LiveVoiceSettings.getHaruReferencePath(), isNull);
+  });
+
+  test('Haru 通话语言显式可选：默认 en，zh/en 存读，非法值回落', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(await LiveVoiceSettings.getHaruLanguage(), 'en');
+    await LiveVoiceSettings.setHaruLanguage('zh');
+    expect(await LiveVoiceSettings.getHaruLanguage(), 'zh');
+    await LiveVoiceSettings.setHaruLanguage('ja');
+    expect(await LiveVoiceSettings.getHaruLanguage(), 'en');
+    await LiveVoiceSettings.setHaruLanguage('en');
+    expect(await LiveVoiceSettings.getHaruLanguage(), 'en');
   });
 
   test('Haru 的 HTTP 拒绝复用自检的分级说法', () {

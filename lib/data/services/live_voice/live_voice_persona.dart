@@ -115,6 +115,10 @@ class LiveVoicePersona {
           'phone call; fillers and pauses are fine. Use English only for this '
           'call, even if the user mixes in other languages.',
         )
+        ..writeln(
+          'Your persona notes above may be written in Chinese; they only '
+          'describe who you are. Speak English regardless of their language.',
+        )
         ..writeln('If the user says they want to hang up, say a short goodbye.');
       if (identity.callReason.trim().isNotEmpty) {
         situation

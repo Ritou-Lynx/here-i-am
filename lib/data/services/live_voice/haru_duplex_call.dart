@@ -29,6 +29,7 @@ class HaruDuplexCall {
     required this.baseUrl,
     required this.identity,
     required this.referencePath,
+    this.language = HaruLiveProtocol.callLanguage,
     required this.onTranscript,
     required this.onLive,
     required this.onFailed,
@@ -38,6 +39,9 @@ class HaruDuplexCall {
   final String apiKey;
   final String baseUrl;
   final LiveVoiceIdentity identity;
+
+  /// 会话级语言（zh/en）：决定角色卡模板与 session.language，一通一种。
+  final String language;
 
   /// 参考音频本地路径：Haru 的音色由这段音频克隆，随呼叫 multipart 上传。
   final String referencePath;
@@ -135,8 +139,10 @@ class HaruDuplexCall {
     final card = LiveVoicePersona.haruCard(
       identity,
       maxChars: limits.personaMaxChars ?? HaruLiveProtocol.systemPromptMaxChars,
-      language: HaruLiveProtocol.callLanguage,
+      language: language,
     );
+    _log.info('call language=$language, card head='
+        '${card.length > 48 ? card.substring(0, 48) : card}');
 
     final pc = await createPeerConnection({
       'iceServers': HaruLiveProtocol.stunServers,
@@ -214,7 +220,10 @@ class HaruDuplexCall {
       baseUrl: baseUrl,
       apiKey: apiKey,
       sdp: local?.sdp ?? offer.sdp ?? '',
-      session: HaruLiveProtocol.sessionSettings(instructions: card),
+      session: HaruLiveProtocol.sessionSettings(
+        instructions: card,
+        language: language,
+      ),
       wav: wav.bytes,
       referenceCard: HaruLiveProtocol.referenceCard(),
     );

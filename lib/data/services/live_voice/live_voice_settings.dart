@@ -1,6 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'haru_live_protocol.dart';
 import 'live_voice_provider.dart';
 
 /// 全双工模型选择，以及 Gemini / MOSS 的密钥。OpenAI 密钥仍在 GPT-Live 设置里。
@@ -14,6 +15,7 @@ class LiveVoiceSettings {
   static const _keyHaru = 'live_voice.haru_api_key';
   static const _keyHaruBase = 'live_voice.haru_base_url';
   static const _keyHaruReference = 'live_voice.haru_reference_path';
+  static const _keyHaruLanguage = 'live_voice.haru_language';
 
   static FlutterSecureStorage storage = const FlutterSecureStorage();
 
@@ -72,6 +74,20 @@ class LiveVoiceSettings {
     } else {
       await prefs.setString(_keyHaruReference, value);
     }
+  }
+
+  /// Haru 通话语言（会话级约定，一通一种）。只认 zh/en，其余回落到默认。
+  static Future<String> getHaruLanguage() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getString(_keyHaruLanguage)?.trim();
+    return (value == 'zh' || value == 'en')
+        ? value!
+        : HaruLiveProtocol.callLanguage;
+  }
+
+  static Future<void> setHaruLanguage(String language) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyHaruLanguage, language);
   }
 
   /// Gemini 的音色名（prebuiltVoiceConfig.voiceName）。空表示用模型默认声音。
