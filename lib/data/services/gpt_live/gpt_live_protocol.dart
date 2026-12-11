@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// OpenAI GPT-Live（gpt-live-1）协议层：建会话请求、解析数据通道事件、把转写增量拼成轮次。
+/// OpenAI GPT-Live 协议层：建会话请求、解析数据通道事件、把转写增量拼成轮次。
 /// 不碰 WebRTC 和 UI，方便单测。
 ///
 /// 接口：POST https://api.openai.com/v1/live/sessions，body
@@ -13,7 +13,8 @@ class GptLiveProtocol {
   GptLiveProtocol._();
 
   static const endpoint = 'https://api.openai.com/v1/live/sessions';
-  static const model = 'gpt-live-1';
+  /// `gpt-live-1` 已宣布停用（2027-06-01），新会话用 1.1。接口形状不变。
+  static const model = 'gpt-live-1.1';
   static const dataChannelLabel = 'oai-events';
   static const defaultVoice = 'marin';
   static const clientDelegationMode = 'client';
@@ -422,9 +423,9 @@ class GptLiveError extends GptLiveEvent {
 class GptLiveTranscript {
   final List<GptLiveTurn> turns = [];
 
-  void add(GptLiveTranscriptDelta d) {
+  void add(GptLiveTranscriptDelta d, {bool forceNew = false}) {
     if (d.delta.isEmpty) return;
-    if (turns.isNotEmpty && turns.last.fromUser == d.fromUser) {
+    if (!forceNew && turns.isNotEmpty && turns.last.fromUser == d.fromUser) {
       turns.last.text.write(d.delta);
     } else {
       turns.add(
@@ -432,6 +433,35 @@ class GptLiveTranscript {
           ..text.write(d.delta),
       );
     }
+  }
+
+  /// Gemini 的转写可能是增量，也可能是越来越长的整句；MOSS 每次都是整句。
+  void addFlexible({
+    required bool fromUser,
+    required String text,
+    bool forceNew = false,
+    bool replace = false,
+  }) {
+    if (text.isEmpty) return;
+    final same = !forceNew &&
+        turns.isNotEmpty &&
+        turns.last.fromUser == fromUser;
+    if (same && (replace || text.startsWith(turns.last.text.toString()))) {
+      turns.last.text
+        ..clear()
+        ..write(text);
+      return;
+    }
+    if (replace) {
+      turns.add(
+        GptLiveTurn(fromUser: fromUser, at: DateTime.now())..text.write(text),
+      );
+      return;
+    }
+    add(
+      GptLiveTranscriptDelta(fromUser: fromUser, delta: text),
+      forceNew: forceNew,
+    );
   }
 
   /// 去掉空白轮，供写回聊天记录。

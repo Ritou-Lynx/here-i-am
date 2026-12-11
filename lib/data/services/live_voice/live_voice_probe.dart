@@ -27,7 +27,7 @@ class LiveVoiceProbeResult {
   final bool ok;
 
   /// no_key / unsupported / ready / network / auth / billing / rejected /
-  /// timeout / server
+  /// closed / timeout / server
   final String stage;
   final String message;
   final int? elapsedMs;
@@ -36,6 +36,17 @@ class LiveVoiceProbeResult {
     final ms = elapsedMs == null ? '' : '（${elapsedMs}ms）';
     return ok ? '可用：$message$ms' : '不可用：$message';
   }
+}
+
+/// Gemini 自检要试的一种写法。
+///
+/// 通话路径会带上设置里存的音色，自检也照着带一次：音色不被这个模型接受时，
+/// 自检就能看出来，不必等拨号超时才发现。
+class _GeminiVariant {
+  const _GeminiVariant({required this.label, this.voiceName});
+
+  final String label;
+  final String? voiceName;
 }
 
 /// 只连不通话的自检：建 WebSocket、发握手消息、等到会话确认就立刻关掉。
@@ -71,70 +82,110 @@ class LiveVoiceProbe {
         message: '还没填这个模型的 API Key。',
       );
     }
+    if (provider == LiveVoiceProvider.mossLive) {
+      return _probeMoss(key, timeout);
+    }
+    return _probeGemini(key, timeout);
+  }
 
+  /// Gemini：连上后只发 setup，等 setupComplete。
+  ///
+  /// 先按通话路径带上设置里的音色，被拒再试不带音色的默认声音。
+  /// 超时时分两种情况说清楚：服务端一条消息都没回，和回了但都不是确认。
+  /// 后者把原始回执带出来，否则「没等到确认」这句话看不出问题在哪。
+  static Future<LiveVoiceProbeResult> _probeGemini(
+    String key,
+    Duration timeout,
+  ) async {
+    String? savedVoice;
+    try {
+      savedVoice = await LiveVoiceSettings.getGeminiVoice();
+    } catch (_) {
+      savedVoice = null;
+    }
+    final variants = <_GeminiVariant>[
+      if (savedVoice != null && savedVoice.isNotEmpty)
+        _GeminiVariant(label: '音色 $savedVoice', voiceName: savedVoice),
+      const _GeminiVariant(label: '默认声音'),
+    ];
+
+    final failures = <String>[];
+    for (final variant in variants) {
+      final result = await _geminiAttempt(
+        key,
+        variant: variant,
+        timeout: timeout,
+      );
+      if (result.ok) {
+        if (failures.isEmpty) return result;
+        // 带音色不通、不带音色能通：设置里的音色就是拨号失败的原因。
+        return LiveVoiceProbeResult(
+          ok: false,
+          stage: 'server',
+          message: '不带音色能接通，但设置里的音色被这个模型拒绝，拨号会失败：'
+              '\n${failures.join('\n\n')}',
+          elapsedMs: result.elapsedMs,
+        );
+      }
+      if (result.stage == 'auth' ||
+          result.stage == 'billing' ||
+          result.stage == 'network' ||
+          result.stage == 'no_key') {
+        return result;
+      }
+      failures.add('【${variant.label}】${result.message}');
+    }
+    return LiveVoiceProbeResult(
+      ok: false,
+      stage: 'server',
+      message: failures.join('\n\n'),
+    );
+  }
+
+  static Future<LiveVoiceProbeResult> _geminiAttempt(
+    String key, {
+    required _GeminiVariant variant,
+    required Duration timeout,
+  }) async {
     final watch = Stopwatch()..start();
+    final uri = GeminiLiveProtocol.endpoint(key);
+    final samples = <String>[];
+    var received = 0;
+    Object? lastError;
     WebSocketChannel? channel;
     StreamSubscription<dynamic>? sub;
-    Object? lastError;
-    final uri = provider == LiveVoiceProvider.geminiLive
-        ? GeminiLiveProtocol.endpoint(key)
-        : MossLiveProtocol.endpoint();
-    final headers = provider == LiveVoiceProvider.geminiLive
-        ? const <String, String>{}
-        : MossLiveProtocol.headers(key);
     final done = Completer<LiveVoiceProbeResult>();
     void finish(LiveVoiceProbeResult result) {
       if (!done.isCompleted) done.complete(result);
     }
 
     try {
-      channel = provider == LiveVoiceProvider.geminiLive
-          ? IOWebSocketChannel.connect(uri)
-          : IOWebSocketChannel.connect(uri, headers: headers);
+      channel = IOWebSocketChannel.connect(uri);
       sub = channel.stream.listen(
         (message) {
-          if (message is! String) return;
-          if (provider == LiveVoiceProvider.geminiLive) {
-            final event = GeminiLiveProtocol.parse(message);
-            if (event == null) return;
-            if (event.error != null) {
-              finish(LiveVoiceProbeResult(
-                ok: false,
-                stage: 'server',
-                message: 'Google 拒绝了这次握手：${event.error}',
-              ));
-            } else if (event.setupComplete) {
-              finish(const LiveVoiceProbeResult(
-                ok: true,
-                stage: 'ready',
-                message: '握手通过，模型已经建立会话',
-              ));
-            }
+          received++;
+          final text = GeminiLiveProtocol.frameText(message);
+          if (text == null) {
+            _remember(samples, '<非文本消息 ${_sizeOf(message)} 字节>');
             return;
           }
-          final event = MossLiveProtocol.parse(message);
+          _remember(samples, text);
+          final event = GeminiLiveProtocol.parse(text);
           if (event == null) return;
           if (event.error != null) {
             finish(LiveVoiceProbeResult(
               ok: false,
               stage: 'server',
-              message: 'MOSS 拒绝了这次会话配置：${event.error}',
+              message: 'Google 拒绝了 setup：${event.error}\n原始回执：$text',
+              elapsedMs: watch.elapsedMilliseconds,
             ));
-          } else if (event.attached) {
-            // 会话确认后还要发一次 session.update，字段不对会被上游断开。
-            channel?.sink.add(jsonEncode(MossLiveProtocol.sessionUpdate(
-              const MossPersona(
-                name: '自检',
-                aliases: <String>[],
-                prompt: '这是一次连接自检。',
-                instructions: '这是一次连接自检，不需要回答。',
-              ),
-            )));
-          } else if (event.sessionUpdated) {
-            finish(const LiveVoiceProbeResult(
+          } else if (event.setupComplete) {
+            final kind = message is List<int> ? '二进制帧' : '文本帧';
+            finish(LiveVoiceProbeResult(
               ok: true,
               stage: 'ready',
-              message: '握手和会话配置都通过',
+              message: '握手通过，模型已经建立会话（${variant.label}，确认走$kind）',
+              elapsedMs: watch.elapsedMilliseconds,
             ));
           }
         },
@@ -144,48 +195,34 @@ class LiveVoiceProbe {
         },
         onDone: () => finish(LiveVoiceProbeResult(
           ok: false,
-          stage: 'network',
-          message: '连接被关闭，握手没完成。',
+          stage: 'closed',
+          message: 'setup 发出后连接被关闭，没等到 setupComplete。'
+              '${samples.isEmpty ? '' : '\n收到的回执：${samples.join(' / ')}'}',
           elapsedMs: watch.elapsedMilliseconds,
         )),
         cancelOnError: true,
       );
-
-      channel.sink.add(provider == LiveVoiceProvider.geminiLive
-          ? jsonEncode(GeminiLiveProtocol.setup(
-              systemInstruction: '这是一次连接自检，不需要回答。',
-            ))
-          : MossLiveProtocol.attachSession());
-
+      channel.sink.add(jsonEncode(GeminiLiveProtocol.setup(
+        systemInstruction: '这是一次连接自检，不需要回答。',
+        voiceName: variant.voiceName,
+      )));
       final result = await done.future.timeout(
         timeout,
-        onTimeout: () => LiveVoiceProbeResult(
-          ok: false,
-          stage: 'timeout',
-          message: '连上了但一直没等到会话确认（超时）。',
+        onTimeout: () => _timeoutResult(
+          received: received,
+          samples: samples,
           elapsedMs: watch.elapsedMilliseconds,
+          what: 'setupComplete',
         ),
       );
-      return _enrich(
-        result.elapsedMs == null
-            ? LiveVoiceProbeResult(
-                ok: result.ok,
-                stage: result.stage,
-                message: result.message,
-                elapsedMs: watch.elapsedMilliseconds,
-              )
-            : result,
-        lastError,
-        uri,
-        headers,
-      );
+      return _enrich(result, lastError, uri, const <String, String>{});
     } catch (e) {
-      _log.warning('probe failed: $e');
+      _log.warning('gemini probe failed: $e');
       return _enrich(
         _failure(e, watch.elapsedMilliseconds),
         e,
         uri,
-        headers,
+        const <String, String>{},
       );
     } finally {
       try {
@@ -195,6 +232,161 @@ class LiveVoiceProbe {
         await channel?.sink.close();
       } catch (_) {}
     }
+  }
+
+  /// MOSS：attach_session → session.update → media.mode → mic_state。
+  ///
+  /// 写法直接用协议层的当前形状（`memory_scope` + `session` 字段），不再换写法重试：
+  /// 上游已经确认只认这一种，通话路径也用同一份。
+  /// 通话路径在 session.updated 之后还要发媒体模式和麦克风状态，这两步被拒同样会断，
+  /// 所以自检也一起验掉；mic_state 用 `enabled: false`，不真的开麦。
+  static Future<LiveVoiceProbeResult> _probeMoss(
+    String key,
+    Duration timeout,
+  ) async {
+    const persona = MossPersona(
+      name: '自检',
+      aliases: <String>[],
+      prompt: '这是一次连接自检。',
+      instructions: '这是一次连接自检，不需要回答。',
+    );
+    return _mossAttempt(
+      key,
+      attach: MossLiveProtocol.attachSession(),
+      update: jsonEncode(MossLiveProtocol.sessionUpdate(persona)),
+      timeout: timeout,
+    );
+  }
+
+  static Future<LiveVoiceProbeResult> _mossAttempt(
+    String key, {
+    required String attach,
+    required String update,
+    required Duration timeout,
+  }) async {
+    final watch = Stopwatch()..start();
+    final uri = MossLiveProtocol.endpoint();
+    final headers = MossLiveProtocol.headers(key);
+    final samples = <String>[];
+    var received = 0;
+    var step = 'attach_session';
+    Object? lastError;
+    WebSocketChannel? channel;
+    StreamSubscription<dynamic>? sub;
+    Timer? quiet;
+    final done = Completer<LiveVoiceProbeResult>();
+    void finish(LiveVoiceProbeResult result) {
+      if (!done.isCompleted) done.complete(result);
+    }
+
+    try {
+      channel = IOWebSocketChannel.connect(uri, headers: headers);
+      sub = channel.stream.listen(
+        (message) {
+          received++;
+          final text = GeminiLiveProtocol.frameText(message);
+          if (text == null) {
+            _remember(samples, '<非文本消息 ${_sizeOf(message)} 字节>');
+            return;
+          }
+          _remember(samples, text);
+          final event = MossLiveProtocol.parse(text);
+          if (event == null) return;
+          if (event.error != null) {
+            finish(LiveVoiceProbeResult(
+              ok: false,
+              stage: 'server',
+              message: 'MOSS 在 $step 这一步拒绝了请求：${event.error}'
+                  '\n原始回执：$text',
+              elapsedMs: watch.elapsedMilliseconds,
+            ));
+          } else if (event.attached) {
+            step = 'session.update';
+            channel?.sink.add(update);
+          } else if (event.sessionUpdated) {
+            step = 'media.mode';
+            channel?.sink.add(MossLiveProtocol.mediaMode());
+            step = 'mic_state';
+            channel?.sink.add(MossLiveProtocol.micState(enabled: false));
+            step = '媒体模式和麦克风状态';
+            // 上游对这两步不一定回确认：只要这段时间里没被拒，就算通过。
+            quiet = Timer(const Duration(milliseconds: 1500), () {
+              finish(LiveVoiceProbeResult(
+                ok: true,
+                stage: 'ready',
+                message: '握手、会话配置、媒体模式和麦克风状态都通过',
+                elapsedMs: watch.elapsedMilliseconds,
+              ));
+            });
+          }
+        },
+        onError: (Object e) {
+          lastError = e;
+          finish(_failure(e, watch.elapsedMilliseconds));
+        },
+        onDone: () => finish(LiveVoiceProbeResult(
+          ok: false,
+          stage: 'closed',
+          message: '在 $step 这一步连接被关闭，没等到确认。'
+              '${samples.isEmpty ? '' : '\n收到的回执：${samples.join(' / ')}'}',
+          elapsedMs: watch.elapsedMilliseconds,
+        )),
+        cancelOnError: true,
+      );
+      channel.sink.add(attach);
+      final result = await done.future.timeout(
+        timeout,
+        onTimeout: () => _timeoutResult(
+          received: received,
+          samples: samples,
+          elapsedMs: watch.elapsedMilliseconds,
+          what: '$step 的确认',
+        ),
+      );
+      return _enrich(result, lastError, uri, headers);
+    } catch (e) {
+      _log.warning('moss probe failed: $e');
+      return _enrich(_failure(e, watch.elapsedMilliseconds), e, uri, headers);
+    } finally {
+      quiet?.cancel();
+      try {
+        await sub?.cancel();
+      } catch (_) {}
+      try {
+        await channel?.sink.close();
+      } catch (_) {}
+    }
+  }
+
+  static int _sizeOf(dynamic message) {
+    if (message is List<int>) return message.length;
+    if (message is String) return message.length;
+    return 0;
+  }
+
+  /// 只留前几条原始回执，每条截断，够定位就行。
+  static void _remember(List<String> samples, String raw) {
+    if (samples.length >= 3) return;
+    final text = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    samples.add(text.length > 240 ? '${text.substring(0, 240)}…' : text);
+  }
+
+  static LiveVoiceProbeResult _timeoutResult({
+    required int received,
+    required List<String> samples,
+    required int elapsedMs,
+    required String what,
+  }) {
+    final text = received == 0
+        ? '连上了，但服务端一条消息都没回，没等到 $what。'
+        : '连上了，但没等到 $what；服务端回了 $received 条消息，都不是确认：'
+            '\n${samples.join('\n')}';
+    return LiveVoiceProbeResult(
+      ok: false,
+      stage: 'timeout',
+      message: text,
+      elapsedMs: elapsedMs,
+    );
   }
 
   static Future<LiveVoiceProbeResult> _probeHaru(

@@ -227,7 +227,11 @@ class _GptLiveCallScreenState extends State<GptLiveCallScreen> {
           child: SafeArea(
             child: Stack(
               children: [
-                const Positioned(right: 18, top: 14, child: _SourceBadge()),
+                Positioned(
+                  right: 18,
+                  top: 14,
+                  child: _SourceBadge(label: _call.sourceLabel),
+                ),
                 if (!ended && !failed)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
@@ -322,7 +326,9 @@ class _GptLiveCallScreenState extends State<GptLiveCallScreen> {
 }
 
 class _SourceBadge extends StatelessWidget {
-  const _SourceBadge();
+  const _SourceBadge({required this.label});
+
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -331,11 +337,11 @@ class _SourceBadge extends StatelessWidget {
         color: Colors.black26,
         borderRadius: BorderRadius.circular(999),
       ),
-      child: const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         child: Text(
-          'GPT-Live',
-          style: TextStyle(color: Colors.white54, fontSize: 11),
+          label,
+          style: const TextStyle(color: Colors.white54, fontSize: 11),
         ),
       ),
     );

@@ -2,6 +2,7 @@ package com.memexlab.memex
 
 import android.app.Application
 import com.memexlab.memex.channels.AudioRouteChannelHandler
+import com.memexlab.memex.channels.PcmStreamChannelHandler
 import com.pravera.flutter_foreground_task.FlutterForegroundTaskLifecycleListener
 import com.pravera.flutter_foreground_task.FlutterForegroundTaskStarter
 import com.pravera.flutter_foreground_task.service.ForegroundService
@@ -29,6 +30,7 @@ class HereIAmApplication : Application() {
                     flutterEngine?.let {
                         GeneratedPluginRegistrant.registerWith(it)
                         AudioRouteChannelHandler.register(it, applicationContext)
+                        PcmStreamChannelHandler.register(it, applicationContext)
                     }
                 }
 

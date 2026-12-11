@@ -1,3 +1,47 @@
+## 2026-12-12 媒体层第二轮：回放换成原生 AudioTrack 长流，Gemini 认出三类帧
+- 读完 12-11 那版真机日志：Gemini 音频这次进来了（10 块共 76.8KB），但播放器只播完 2 字节那一块就卡死，13 秒后报 30 秒超时——所以仍然没声音；MOSS 每块应 100ms、实际 134~328ms、队列积压到 12，`response.ended` 之后 17 秒再没有 `input.speech.started`。
+- 根因同一个：每块单独起一次 MediaPlayer。改成原生 AudioTrack 长流（`com.memexlab.memex/pcm_stream`，USAGE_VOICE_COMMUNICATION，不抢音频焦点和音频模式），回执按 AudioTrack 真正播出的帧数对齐；旧逐块路径保留作无通道平台的兜底，且只在真要退回时才创建。
+- 「只有一轮」的第二个原因在开麦配置：`record` 默认 `audioInterruption: pause`，别的音源一抢焦点录音就暂停，而旧回放正好会抢焦点——模型一开口麦克风就没了。改成 `none`，并把采集切到 `MODE_IN_COMMUNICATION` + `VOICE_COMMUNICATION`（系统回声消除才真的生效）。
+- Gemini 协议层认出 `sessionResumptionUpdate`、`voiceActivity` 和空 `{}` 帧（不再算解析失败，真不认识的帧仍报出来）；不足两个采样的音频块直接回执、不进播放流。
+- 补上行现场：发出去的每个协议事件（含回执）、麦克风块数/字节/峰值/断流，和收尾汇总一起写进应用日志——MOSS「只有一轮」下一通就能看出是回执没发出去还是麦克风停了。
+- 验证：`flutter analyze`（live_voice）退出码 0；live_voice / gpt_live 84 项单测通过。
+- 已覆盖安装（versionCode 113 / 1.0.30，firstInstallTime 2026-07-29 数据保留，APK SHA-256 `8008535259FE0B10D4A11EDD1C5F09EA1DA6E85D7B94BFBB3DB7F7EEE5BE6534`）。
+- 真机复测（用户确认通话正常）：三通电话——Gemini 两通、MOSS 一通——解析失败 0、麦克风断流 0；Gemini 双向转写逐轮推进、音频块按序播完不再卡死；MOSS 连续多轮，每轮结束都回了 `playback.completed`（收尾统计发出事件 972），卡顿消失。
+
+---
+
+## 2026-12-11 两家接通后的媒体层：Gemini 大帧被丢没声音，MOSS 回执不合规只一轮
+- 装包后实测：两家都能接通。Gemini 只出一行转写、全程没声音；MOSS 能听到回应，但只一轮、声音很卡。
+- Gemini 根因：BidiGenerateContent 把 JSON 放在二进制帧里发，上一版给二进制帧解码加了 4096 字节上限，setupComplete 和第一条转写是小帧能过，带 base64 音频的大帧全被丢。去掉上限并补大帧回归单测。
+- MOSS 回执按上游要求重做：上下文按到达顺序配对音频帧，播完一块回 `playback.chunk.completed`；`playback.completed` 改成「收到 `response.audio.done` 且这一轮音频真的播完」才回（以前一收到 done 就回，等于骗模型说用户已经听完）；缺 run/turn/chunk id 的上下文不回执（上游会判 `invalid_public_request`）。上游收不到回执两秒后就停发（`playback_timeout`），这是「只一轮」最可能的原因。
+- 通话中现场写进应用日志：帧类型/大小/前 16 字节、MOSS 事件名与报错、音频块大小与采样率、解析失败的帧、收尾汇总；播放器记录每块应有时长、实际时长和块间空档，用来定位卡顿。通话中失败现在也写日志。
+- 验证：`flutter analyze`（live_voice）退出码 0；live_voice / gpt_live 79 项单测通过。
+- 已覆盖安装（APK SHA-256 `A357CF6C2D9EB1BE43242A5E1A051A27D32C403A591592BCE500FEEA17E17284`，versionCode 113 / 1.0.30）；真机复测待做。
+
+---
+
+## 2026-12-11 真实拨号修复：MOSS 改用上游新写法，Gemini 接通阶段带出现场
+- 装包后实测：自检两家都通，真实拨号都失败。应用日志证实 Gemini 整 15 秒后才退出音频会话（就是接通超时），MOSS 0.4 秒被 `invalid_public_request` 拒绝。
+- 手机 shared_prefs 里已存 Gemini 音色 `achird`；自检不带音色，所以「音色不被接受」只在拨号时暴露。
+- MOSS 协议层改成自检已验证的形状：`attach_session` 带 `memory_scope: session`，`session.update` 内容放 `session` 字段（旧的 `data` 写法被上游整条拒绝）。
+- Gemini 通话路径：二进制帧也按 UTF-8 解成消息（以前静默丢掉），字符串形态的 `error` 也认；接通阶段记录原始回执，握手加 10 秒超时，超时/断开文案带出「握手没完成 / 服务端没回 / 回了但不是确认」加回执和音色。
+- 通话路径以前会丢掉「确认到手后、开麦前」收到的拒绝（带着死会话继续跑），现在记下并在 `_start` 抛出；MOSS 失败文案带出卡在哪一步。
+- 自检对齐真实路径：Gemini 先按已存音色试，被拒再试默认声音并明确报「音色被拒、拨号会失败」；MOSS 不再换写法重试，改为继续验 `media.mode` + `mic_state(enabled:false)`。
+- 验证：`flutter analyze`（live_voice）退出码 0；live_voice / gpt_live 78 项单测、守护测试 3 项通过。
+- 构建成功（APK SHA-256 `5B4D6BDFD091C0CABC504C075AAC8DFBE0D21C9F5231999B500AB5D1ADB844EC`）；首次安装时手机已从 USB 掉线，重连后覆盖安装成功（versionCode 113 / 1.0.30，firstInstallTime 2026-07-29，数据保留）；真机接通待复测。
+
+---
+
+## 2026-12-11 自检改成能看原始回执，MOSS 换写法重试，并装上这一版
+- Gemini「连上了但没等到会话确认」和 MOSS「invalid_public_request」都已是协议层问题，402 在换 key、充值后消失；模型名 gemini-4-live 经官方文档核对无误。
+- 自检拆成 Gemini / MOSS 两条独立路径：超时区分「一条消息都没回」和「回了但不是确认」，后者带原始回执（最多 3 条）；非文本帧也记录，不再悄悄丢掉。
+- MOSS 自检报出是哪一步被拒并附原文，并按两种写法依次重试（现有 `data` → 社区的 `session` + `memory_scope`），成功时说明用的哪种；密钥、余额、网络类失败不重试。真实通话路径和协议层未动。
+- 验证：`flutter analyze`（live_voice）无问题；live_voice / gpt_live 76 项单测通过。
+- 构建安装：首次因 Gradle 连不上 dl.google.com（直连 DNS 被污染）失败；给构建命令注入本机代理 127.0.0.1:7890 后成功，覆盖安装 versionCode 113 / 1.0.30，APK SHA-256 `C460C57AD924B41D4962029B59B3D40DA4D7C25D5330ADBB1F2A1CC47AFA5D52`。
+- Gemini / MOSS 真机接通仍未验证，等自检回执。
+
+---
+
 ## 2026-12-11 Haru 收尾：语言显式选择、双声音定案服务端双开场、用户决定放弃
 - 设置加"通话语言"下拉（zh/en，存 LiveVoiceSettings，下一通生效）；_startHaru 读取传入 HaruDuplexCall（卡模板 + session.language）；en 卡加"人设可为中文但必须说英语"显式约束；17 项单测过。
 - 取证日志证实 call language=en 与英文卡已发送、模型仍全程中文 → hosted 不落实 language / 内容侧语言带跑，客户端排除。

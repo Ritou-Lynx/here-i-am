@@ -53,6 +53,8 @@ class PcmDuplexCall {
   final AudioRecorder? recorder;
 
   static const _audioRoute = MethodChannel('com.memexlab.memex/audio_route');
+  static const _connectTimeout = Duration(seconds: 10);
+  static const _readyTimeout = Duration(seconds: 15);
   final _log = getLogger('PcmDuplexCall');
 
   WebSocketChannel? _channel;
@@ -61,8 +63,15 @@ class PcmDuplexCall {
   AudioRecorder? _recorder;
   PcmChunkPlayer? _player;
   Completer<void>? _ready;
-  MossAudioContext? _pendingAudio;
-  MossAudioContext? _turnAudio;
+
+  /// MOSS 的播放回执状态：上下文按到达顺序配对音频帧，播完一块回一块，
+  /// 整轮播完且收到 `response.audio.done` 才回 `playback.completed`。
+  final _audioContexts = <MossAudioContext>[];
+  MossAudioContext? _turnContext;
+  var _turnDoneSeen = false;
+  var _turnChunksPending = 0;
+  var _emptyContexts = 0;
+  var _missingContexts = 0;
   var _userTurnOpen = false;
   var _modelTurnOpen = false;
   var _muted = false;
@@ -70,6 +79,31 @@ class PcmDuplexCall {
   var _closed = false;
   var _live = false;
   var _ownsRecorder = false;
+
+  /// 接通阶段的现场：超时或断开时带出来，否则「接通超时」看不出卡在哪。
+  final _connectSamples = <String>[];
+  var _connectReceived = 0;
+  var _socketConnected = false;
+  var _mossStep = 'attach_session';
+  GptLiveException? _connectFailure;
+
+  /// 通话中的现场统计，收尾时写一条汇总；明细只记前几条，免得刷屏。
+  var _liveFrames = 0;
+  var _liveAudioChunks = 0;
+  var _liveAudioBytes = 0;
+  var _unparsedFrames = 0;
+  var _mossActions = 0;
+  var _mossBinary = 0;
+
+  /// 上行现场：回执有没有真的发出去、麦克风有没有一直有数据。
+  /// 「第二轮没反应」先看这两样——上游没收到人声、或者没收到回执都会这样。
+  var _sentEvents = 0;
+  var _micChunks = 0;
+  var _micBytes = 0;
+  var _micSilent = 0;
+  var _micGaps = 0;
+  var _lastMicAt = 0;
+  var _geminiNotices = 0;
 
   bool get muted => _muted;
 
@@ -79,8 +113,10 @@ class PcmDuplexCall {
     }
     try {
       await _start();
-    } catch (_) {
+    } catch (e) {
       // 接不通也要把音频会话、麦克风和连接收干净，否则下一通会卡在通话音量里。
+      // 失败原因同时写进应用日志：通话页的卡片只放得下一句，排查要看全文。
+      _log.warning('${provider.id} connect failed: $e');
       _closed = true;
       await _release();
       rethrow;
@@ -97,25 +133,39 @@ class PcmDuplexCall {
     _player = player ?? PcmChunkPlayer();
     _ready = Completer<void>();
     final channel = provider == LiveVoiceProvider.geminiLive
-        ? IOWebSocketChannel.connect(GeminiLiveProtocol.endpoint(apiKey))
+        ? IOWebSocketChannel.connect(
+            GeminiLiveProtocol.endpoint(apiKey),
+            connectTimeout: _connectTimeout,
+          )
         : IOWebSocketChannel.connect(
             MossLiveProtocol.endpoint(),
             headers: MossLiveProtocol.headers(apiKey),
+            connectTimeout: _connectTimeout,
           );
     _channel = channel;
+    // 握手没完成时发出去的消息只会一直缓存在库里，超时也看不出所以然。
+    // 这里单独盯着握手，失败就立刻报错，成功就记下来给超时文案用。
+    unawaited(channel.ready.then(
+      (_) => _socketConnected = true,
+      onError: (Object e) => _failReady(
+        GptLiveException('socket', LiveVoiceProbe.describeError(e)),
+      ),
+    ));
     _socketSub = channel.stream.listen(
       _onMessage,
       onError: (Object e) {
         _failReady(GptLiveException('socket', LiveVoiceProbe.describeError(e)));
       },
       onDone: () {
-        if (!(_ready?.isCompleted ?? true)) {
+        final ready = _ready;
+        if (ready != null && !ready.isCompleted) {
           if (_closed) {
-            _ready?.complete();
+            ready.complete();
           } else {
-            _ready?.completeError(
-              const GptLiveException('socket_closed', '连接在接通前断开了'),
-            );
+            ready.completeError(GptLiveException(
+              'socket_closed',
+              '连接在接通前断开了${_connectDetail()}',
+            ));
           }
           return;
         }
@@ -131,19 +181,28 @@ class PcmDuplexCall {
         voiceName: voiceName,
       )));
     } else {
-      _sendText(MossLiveProtocol.attachSession());
+      _sendEvent('attach_session', MossLiveProtocol.attachSession());
     }
     await _ready!.future.timeout(
-      const Duration(seconds: 15),
+      _readyTimeout,
       onTimeout: () {
-        throw const GptLiveException('timeout', '接通超时');
+        throw GptLiveException('timeout', '接通超时${_connectDetail()}');
       },
     );
+    final early = _connectFailure;
+    if (early != null) throw early;
     if (_closed) return;
     await _applySpeaker();
     await _startMic();
+    // 开麦时 record 会把音频模式切到 MODE_IN_COMMUNICATION，之前设的路由可能被它盖掉，
+    // 所以开麦后再设一次（AudioRouteChannelHandler 的注释也是这个顺序）。
+    await _applySpeaker();
+    // 确认到手之后、开麦这段时间里服务端仍可能拒绝（比如 media.mode / mic_state）。
+    final late = _connectFailure;
+    if (late != null) throw late;
     if (_closed) return;
     _live = true;
+    _mossStep = '通话中';
     onLive();
     if (identity.callReason.trim().isNotEmpty &&
         provider == LiveVoiceProvider.geminiLive) {
@@ -173,7 +232,7 @@ class PcmDuplexCall {
     _closed = true;
     if (_ready != null && !_ready!.isCompleted) _ready!.complete();
     if (provider == LiveVoiceProvider.mossLive) {
-      _sendText(MossLiveProtocol.closeSession());
+      _sendEvent('session.close', MossLiveProtocol.closeSession());
       await Future<void>.delayed(const Duration(milliseconds: 300));
     }
     await _release();
@@ -204,9 +263,19 @@ class PcmDuplexCall {
       echoCancel: true,
       noiseSuppress: true,
       autoGain: true,
+      // 默认是 pause：别的音源一抢焦点录音就停。回放一开口麦克风就没了，
+      // 这正是「只能聊一轮」的样子。通话中的录音不能被打断。
+      audioInterruption: AudioInterruptionMode.none,
+      // 采集走 VoIP 那条路：MODE_IN_COMMUNICATION + VOICE_COMMUNICATION，
+      // 系统回声消除才会真的把外放的声音从麦克风里扣掉。
+      androidConfig: AndroidRecordConfig(
+        audioSource: AndroidAudioSource.voiceCommunication,
+        audioManagerMode: AudioManagerMode.modeInCommunication,
+      ),
     ));
     _micSub = stream.listen((chunk) {
       if (_closed || chunk.isEmpty) return;
+      _noteMicChunk(chunk);
       final pcm = _muted ? Uint8List(chunk.length) : chunk;
       if (provider == LiveVoiceProvider.geminiLive) {
         _sendText(GeminiLiveProtocol.audioEvent(pcm));
@@ -216,13 +285,61 @@ class PcmDuplexCall {
     });
   }
 
+  /// 麦克风现场：一直在出数据吗、中间断没断、是不是只有静音。
+  /// 第二轮没反应时先看这段——上游没收到人声是最常见的原因。
+  void _noteMicChunk(Uint8List chunk) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_lastMicAt != 0 && now - _lastMicAt > 500 && _micGaps++ < 5) {
+      _log.warning('麦克风断了 ${now - _lastMicAt}ms 才来下一块'
+          '（第 $_micChunks 块之后）');
+    }
+    _lastMicAt = now;
+    _micChunks++;
+    _micBytes += chunk.length;
+    final peak = _pcmPeak(chunk);
+    if (peak < 200) _micSilent++;
+    if (_micChunks <= 3 || _micChunks % 50 == 0) {
+      _log.info('麦克风 第 $_micChunks 块 ${chunk.length}B 峰值=$peak'
+          '，累计 $_micBytes 字节，静音块 $_micSilent'
+          '${_muted ? '（已静音）' : ''}');
+    }
+  }
+
+  /// 16-bit 小端单声道里的最大幅度，用来区分「有人声」和「只有底噪」。
+  static int _pcmPeak(Uint8List pcm) {
+    var peak = 0;
+    for (var i = 0; i + 1 < pcm.length; i += 2) {
+      final value = pcm[i] | (pcm[i + 1] << 8);
+      final magnitude = value > 0x7fff ? 0x10000 - value : value;
+      if (magnitude > peak) peak = magnitude;
+    }
+    return peak;
+  }
+
   void _onMessage(dynamic message) {
     if (_closed) return;
     if (message is List<int>) {
-      _onBinary(Uint8List.fromList(message));
+      final bytes = Uint8List.fromList(message);
+      if (provider != LiveVoiceProvider.geminiLive) {
+        _onBinary(bytes);
+        return;
+      }
+      // Gemini 把 JSON 放在二进制帧里发；能解成文本就按消息处理，
+      // 不然会静默等到超时（自检能通、拨号却超时就是这样来的）。
+      final text = GeminiLiveProtocol.frameText(bytes);
+      if (text == null) {
+        _rememberConnect('<非文本消息 ${bytes.length} 字节>');
+        _logFrame('二进制帧 ${bytes.length}B 解不出文本', bytes);
+        return;
+      }
+      _rememberConnect(text);
+      _logFrame('二进制帧 ${bytes.length}B', text);
+      _onGemini(text);
       return;
     }
     if (message is! String) return;
+    _rememberConnect(message);
+    _logFrame('文本帧 ${message.length} 字符', message);
     if (provider == LiveVoiceProvider.geminiLive) {
       _onGemini(message);
     } else {
@@ -232,9 +349,17 @@ class PcmDuplexCall {
 
   void _onGemini(String raw) {
     final event = GeminiLiveProtocol.parse(raw);
-    if (event == null) return;
+    if (event == null) {
+      if (_unparsedFrames++ < 5) {
+        _log.warning('Gemini 帧解析不出来：${_snippet(raw)}');
+      }
+      return;
+    }
     if (event.error != null) {
-      _failReady(GptLiveException('gemini', event.error));
+      _failReady(GptLiveException(
+        'gemini',
+        _live ? event.error! : 'Google 在接通阶段拒绝了 setup：${event.error}',
+      ));
       return;
     }
     if (event.setupComplete) {
@@ -242,11 +367,22 @@ class PcmDuplexCall {
       if (prior != null) _sendText(jsonEncode(prior));
       _completeReady();
     }
+    if (event.voiceActivity != null && _geminiNotices++ < 6) {
+      _log.info('Gemini 人声活动 ${event.voiceActivity}');
+    }
+    if (event.resumptionHandle != null && _geminiNotices++ < 6) {
+      _log.info('Gemini 会话续接句柄 ${event.resumptionHandle}');
+    }
     if (event.inputTranscript != null) {
+      _log.info('Gemini 我方转写：${_snippet(event.inputTranscript!)}');
       _emitTranscript(fromUser: true, text: event.inputTranscript!);
     }
     if (event.outputTranscript != null) {
+      _log.info('Gemini 对方转写：${_snippet(event.outputTranscript!)}');
       _emitTranscript(fromUser: false, text: event.outputTranscript!);
+    }
+    if (event.interrupted || event.turnComplete) {
+      _log.info('Gemini 轮次：${event.interrupted ? '被打断' : '结束'}');
     }
     if (event.interrupted) {
       _userTurnOpen = false;
@@ -257,6 +393,12 @@ class PcmDuplexCall {
       _modelTurnOpen = false;
     }
     for (final audio in event.audio) {
+      _liveAudioChunks++;
+      _liveAudioBytes += audio.pcm.length;
+      if (_liveAudioChunks <= 8) {
+        _log.info('Gemini 音频 #$_liveAudioChunks ${audio.pcm.length}B '
+            '@${audio.sampleRate}Hz');
+      }
       unawaited(_player?.enqueue(PcmPlaybackChunk(
         pcm: audio.pcm,
         sampleRate: audio.sampleRate,
@@ -266,20 +408,34 @@ class PcmDuplexCall {
 
   void _onMoss(String raw) {
     final event = MossLiveProtocol.parse(raw);
-    if (event == null) return;
-    if (event.error != null &&
-        (event.sessionUpdated || event.action == 'error')) {
-      _failReady(GptLiveException('moss', event.error));
+    if (event == null) {
+      if (_unparsedFrames++ < 5) {
+        _log.warning('MOSS 帧解析不出来：${_snippet(raw)}');
+      }
+      return;
+    }
+    if (_mossActions++ < 40) {
+      _log.info('MOSS 事件 ${event.action}'
+          '${event.error == null ? '' : ' 报错=${event.error}'}');
+    }
+    if (event.error != null) {
+      _failReady(GptLiveException(
+        'moss',
+        'MOSS 在 $_mossStep 这一步拒绝了请求：${event.error}',
+      ));
       return;
     }
     if (event.attached) {
       final persona = LiveVoicePersona.moss(identity);
-      _sendText(jsonEncode(MossLiveProtocol.sessionUpdate(persona)));
+      _mossStep = 'session.update';
+      _sendEvent('session.update', jsonEncode(MossLiveProtocol.sessionUpdate(persona)));
       return;
     }
     if (event.sessionUpdated) {
-      _sendText(MossLiveProtocol.mediaMode());
-      _sendText(MossLiveProtocol.micState(enabled: true));
+      _mossStep = 'media.mode';
+      _sendEvent('media.mode', MossLiveProtocol.mediaMode());
+      _mossStep = 'mic_state';
+      _sendEvent('mic_state', MossLiveProtocol.micState(enabled: true));
       _completeReady();
       return;
     }
@@ -287,46 +443,96 @@ class PcmDuplexCall {
       _emitTranscript(fromUser: true, text: event.text!, replace: true);
     } else if (event.outputTranscript && event.text != null) {
       _emitTranscript(fromUser: false, text: event.text!, replace: true);
-    } else if (event.audioContextEvent && event.audioContext != null) {
-      _pendingAudio = event.audioContext;
-      _turnAudio ??= event.audioContext;
+    } else if (event.audioContextEvent) {
+      final context = event.audioContext;
+      if (context == null) {
+        // 缺 run/turn/chunk id 的回执会被上游判成 invalid_public_request，
+        // 宁可不回；日志里留一条，看上游是不是换了字段。
+        if (_emptyContexts++ < 3) {
+          _log.warning('MOSS 音频上下文缺 run/turn/chunk id，这一块不回执');
+        }
+        return;
+      }
+      // 上下文先到、音频帧后到，按到达顺序配对。
+      _audioContexts.add(context);
+      _turnContext ??= context;
     } else if (event.action == 'response.audio.started') {
       _player?.resetPlayed();
-      _turnAudio = null;
+      _resetMossTurn();
     } else if (event.audioStop) {
-      final context = _turnAudio ?? _pendingAudio;
+      final context = _turnContext ??
+          (_audioContexts.isEmpty ? null : _audioContexts.first);
       unawaited(() async {
         final played = await _player?.stop() ?? 0;
+        _resetMossTurn();
         if (context == null) return;
-        _sendText(MossLiveProtocol.playbackStopped(
-          runId: context.runId,
-          turnId: context.turnId,
-          playedAudioMs: played,
-        ));
+        _sendEvent(
+          'playback.stopped',
+          MossLiveProtocol.playbackStopped(
+            runId: context.runId,
+            turnId: context.turnId,
+            playedAudioMs: played,
+          ),
+        );
       }());
-    } else if (event.action == 'response.audio.done' && _turnAudio != null) {
-      final context = _turnAudio!;
-      _sendText(MossLiveProtocol.playbackCompleted(context));
-      _turnAudio = null;
+    } else if (event.action == 'response.audio.done') {
+      _turnDoneSeen = true;
+      _maybeSendPlaybackCompleted();
     } else if (event.closed && _live) {
       _live = false;
       onRemoteClose();
     }
   }
 
+  /// 上游要求：收到 `response.audio.done` **并且**这一轮音频真的播完，才回
+  /// `playback.completed`。回早了等于告诉模型「用户已经听完了」，它会按没说完的
+  /// 话接着讲，轮次就乱了；不回回执的话，上游两秒后就会停发（playback_timeout）。
+  void _maybeSendPlaybackCompleted() {
+    if (!_turnDoneSeen || _turnChunksPending > 0) return;
+    final context = _turnContext;
+    _turnContext = null;
+    _turnDoneSeen = false;
+    if (context == null) return;
+    _sendEvent('playback.completed', MossLiveProtocol.playbackCompleted(context));
+  }
+
+  void _resetMossTurn() {
+    _audioContexts.clear();
+    _turnContext = null;
+    _turnDoneSeen = false;
+    _turnChunksPending = 0;
+  }
+
   void _onBinary(Uint8List bytes) {
     if (provider != LiveVoiceProvider.mossLive || bytes.isEmpty) return;
-    final context = _pendingAudio;
-    _pendingAudio = null;
-    final pcm = bytes.length.isOdd && bytes.first == MossLiveProtocol.audioTag
-        ? Uint8List.sublistView(bytes, 1)
-        : bytes;
+    final context =
+        _audioContexts.isEmpty ? null : _audioContexts.removeAt(0);
+    if (context == null && _missingContexts++ < 3) {
+      _log.warning('MOSS 音频帧没有配对的 response.audio.context，这块不回执');
+    }
+    final tagged = bytes.length.isOdd && bytes.first == MossLiveProtocol.audioTag;
+    final pcm = tagged ? Uint8List.sublistView(bytes, 1) : bytes;
+    if (_mossBinary++ < 8) {
+      _log.info('MOSS 音频帧 ${bytes.length}B 首字节='
+          '0x${bytes.first.toRadixString(16).padLeft(2, '0')} '
+          '按 tagged-v1 剥标签=$tagged');
+    }
+    _liveAudioChunks++;
+    _liveAudioBytes += pcm.length;
+    _turnChunksPending++;
     unawaited(_player?.enqueue(PcmPlaybackChunk(
       pcm: pcm,
       sampleRate: MossLiveProtocol.outputSampleRate,
-      onPlayed: context == null
-          ? null
-          : () => _sendText(MossLiveProtocol.playbackChunkCompleted(context)),
+      onPlayed: () {
+        if (_turnChunksPending > 0) _turnChunksPending--;
+        if (context != null) {
+          _sendEvent(
+            'playback.chunk.completed',
+            MossLiveProtocol.playbackChunkCompleted(context),
+          );
+        }
+        _maybeSendPlaybackCompleted();
+      },
     )));
   }
 
@@ -355,14 +561,73 @@ class PcmDuplexCall {
 
   void _failReady(GptLiveException error) {
     if (_closed) return;
-    if (_ready != null && !_ready!.isCompleted) {
-      _ready!.completeError(error);
+    final ready = _ready;
+    if (ready != null && !ready.isCompleted) {
+      ready.completeError(error);
       return;
     }
     if (_live) {
       _live = false;
+      _log.warning('${provider.id} 通话中失败：$error');
       onFailed(error.detail ?? error.code);
+      return;
     }
+    // 确认已经到手、但还没算接通（正在开麦克风）：先记下，_start 里抛出去。
+    // 以前这段时间里的拒绝会被丢掉，连接就这么带着一条死会话继续跑。
+    _connectFailure ??= error;
+  }
+
+  /// 通话中收到的帧，只记前几条，写进应用日志。
+  void _logFrame(String kind, Object? payload) {
+    if (!_live) return;
+    _liveFrames++;
+    if (_liveFrames > 12) return;
+    _log.info('${provider.id} 帧 #$_liveFrames $kind：${_snippet(payload)}');
+  }
+
+  /// 帧内容压成一行：文本截断，二进制给前 16 字节。
+  String _snippet(Object? payload) {
+    if (payload is List<int>) {
+      final head = payload
+          .take(16)
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join(' ');
+      return '前 16 字节 $head';
+    }
+    final text = payload.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return text.length > 160 ? '${text.substring(0, 160)}…' : text;
+  }
+
+  /// 接通阶段收到的原始回执，只留前几条、每条截断，够定位就行。
+  void _rememberConnect(String raw) {
+    if (_live) return;
+    _connectReceived++;
+    if (_connectSamples.length >= 3) return;
+    final text = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    _connectSamples.add(text.length > 160 ? '${text.substring(0, 160)}…' : text);
+  }
+
+  /// 超时和断开时把现场说清楚：卡在握手还是等确认、服务端到底回了什么。
+  String _connectDetail() {
+    final parts = <String>[];
+    if (!_socketConnected) {
+      parts.add('WebSocket 握手还没完成，发出去的 setup 可能还堵在本地');
+    } else if (_connectReceived == 0) {
+      parts.add('连上了，但服务端一条消息都没回');
+    } else {
+      parts.add('服务端回了 $_connectReceived 条消息，都不是确认');
+    }
+    if (provider == LiveVoiceProvider.geminiLive) {
+      final voice = voiceName?.trim() ?? '';
+      if (voice.isNotEmpty) parts.add('音色 $voice');
+    } else {
+      parts.add('卡在 $_mossStep');
+    }
+    if (_connectSamples.isNotEmpty) {
+      parts.add('回执：${_connectSamples.join(' / ')}');
+    }
+    final text = '（${parts.join('；')}）';
+    return text.length > 480 ? '${text.substring(0, 480)}…' : text;
   }
 
   void _sendText(String payload) {
@@ -374,7 +639,20 @@ class PcmDuplexCall {
     }
   }
 
+  /// 协议事件发送。回执有没有真的发出去是这类问题的第一现场：
+  /// 上游收不到 `playback.completed` 就不知道这一轮听完了。
+  void _sendEvent(String action, String payload) {
+    if (_sentEvents++ < 40 || action == 'playback.completed') {
+      _log.info('${provider.id} 发出 $action');
+    }
+    _sendText(payload);
+  }
+
   Future<void> _release() async {
+    _log.info('${provider.id} 收尾：帧=$_liveFrames 音频块=$_liveAudioChunks '
+        '音频字节=$_liveAudioBytes 解析失败=$_unparsedFrames '
+        '麦克风块=$_micChunks 麦克风字节=$_micBytes 静音块=$_micSilent '
+        '麦克风断流=$_micGaps 发出事件=$_sentEvents');
     await _micSub?.cancel();
     _micSub = null;
     final mic = _recorder;

@@ -158,6 +158,9 @@ class GptLiveCallRecord {
     if (reason.startsWith('server:')) {
       return 'OpenAI 结束了会话（${reason.substring(7)}）';
     }
+    if (reason.startsWith('ended:')) {
+      return '对方结束了会话（${reason.substring(6)}）';
+    }
     if (reason.startsWith('failed:')) return '连接出错（${reason.substring(7)}）';
     return reason;
   }

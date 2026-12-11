@@ -7,7 +7,8 @@ import 'live_voice_persona.dart';
 ///
 /// 连接 `wss://api.mosi.cn/v1/realtime?model=moss-live-1.0`，
 /// 密钥放在握手头 `Authorization: Bearer`。查询参数只带 model。
-/// session.update 只允许 persona{name, aliases, prompt} 和 instructions。
+/// attach_session 要带 `memory_scope`，session.update 的内容放 `session` 字段；
+/// session.update 里只允许 persona{name, aliases, prompt} 和 instructions。
 class MossLiveProtocol {
   MossLiveProtocol._();
 
@@ -26,16 +27,21 @@ class MossLiveProtocol {
         'Authorization': 'Bearer $apiKey',
       };
 
+  /// 建会话。上游现在要求带 `memory_scope`，少了这条会整条拒绝。
   static String attachSession() => jsonEncode({
         'action': 'attach_session',
         'session_id': null,
+        'memory_scope': 'session',
       });
 
   /// 身份和通话规则分两个字段。不要加 voice_id、tools 或其他键。
+  ///
+  /// 内容放 `session` 字段：自检确认上游已经不接受旧的 `data` 写法，
+  /// 用 `data` 会被回 `invalid_public_request`。
   static Map<String, dynamic> sessionUpdate(MossPersona persona) {
     return {
       'action': 'session.update',
-      'data': {
+      'session': {
         'persona': {
           'name': persona.name,
           'aliases': persona.aliases,

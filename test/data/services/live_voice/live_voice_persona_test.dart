@@ -149,15 +149,79 @@ void main() {
   test('MOSS 会话更新只留人设和通话规则', () {
     final update = MossLiveProtocol.sessionUpdate(LiveVoicePersona.moss(sample()));
     expect(update['action'], 'session.update');
-    final data = update['data'] as Map;
-    expect(data.keys, ['persona', 'instructions']);
-    final personaMap = data['persona'] as Map;
+    expect(update.containsKey('data'), isFalse);
+    final session = update['session'] as Map;
+    expect(session.keys, ['persona', 'instructions']);
+    final personaMap = session['persona'] as Map;
     expect(personaMap.keys, ['name', 'aliases', 'prompt']);
     expect(personaMap['aliases'], ['i']);
     expect(jsonEncode(update), isNot(contains('voice_id')));
     expect(MossLiveProtocol.endpoint().queryParameters.keys, ['model']);
     expect(MossLiveProtocol.headers('secret')['Authorization'], 'Bearer secret');
     expect(MossLiveProtocol.tagAudio(Uint8List.fromList([9, 8])).first, 0);
+  });
+
+  test('MOSS 建会话要带 memory_scope，少了会被上游整条拒绝', () {
+    final attach = jsonDecode(MossLiveProtocol.attachSession()) as Map;
+    expect(attach['action'], 'attach_session');
+    expect(attach['session_id'], isNull);
+    expect(attach['memory_scope'], 'session');
+  });
+
+  test('Gemini 的报错和确认也认二进制帧与字符串形式的 error', () {
+    final text = GeminiLiveProtocol.parse('{"error":"Invalid voice name"}');
+    expect(text!.error, 'Invalid voice name');
+
+    final frame = GeminiLiveProtocol.frameText(
+      utf8.encode('{"setupComplete":{}}'),
+    );
+    expect(frame, isNotNull);
+    expect(GeminiLiveProtocol.parse(frame!)!.setupComplete, isTrue);
+    expect(
+      GeminiLiveProtocol.frameText(Uint8List.fromList([0xff, 0xfe, 0xfd])),
+      isNull,
+    );
+  });
+
+  test('Gemini 带音频的大帧也要解，不能按大小丢', () {
+    final big = utf8.encode(jsonEncode({
+      'serverContent': {
+        'modelTurn': {
+          'parts': [
+            {
+              'inlineData': {
+                'mimeType': 'audio/pcm;rate=24000',
+                'data': base64Encode(Uint8List(8192)),
+              },
+            },
+          ],
+        },
+      },
+    }));
+    expect(big.length, greaterThan(4096));
+    final text = GeminiLiveProtocol.frameText(big);
+    expect(text, isNotNull);
+    final event = GeminiLiveProtocol.parse(text!);
+    expect(event!.audio.single.pcm.length, 8192);
+    expect(event.audio.single.sampleRate, 24000);
+  });
+
+  test('Gemini 的续接句柄、人声活动和空帧不算解析失败', () {
+    final resumption = GeminiLiveProtocol.parse(jsonEncode({
+      'sessionResumptionUpdate': {'newHandle': 'abc', 'resumable': true},
+    }));
+    expect(resumption, isNotNull);
+    expect(resumption!.resumptionHandle, 'abc');
+
+    final activity = GeminiLiveProtocol.parse(jsonEncode({
+      'voiceActivity': {'type': 'ACTIVITY_START', 'audioOffset': '1.680s'},
+    }));
+    expect(activity!.voiceActivity, 'ACTIVITY_START');
+
+    expect(GeminiLiveProtocol.parse('{}'), isNotNull);
+
+    // 真正不认识的帧仍然要报出来，不然新事件会被淹没。
+    expect(GeminiLiveProtocol.parse('{"goAway":{"timeLeft":"5s"}}'), isNull);
   });
 
   test('MOSS 转写事件带整句文本', () {

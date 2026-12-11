@@ -20,7 +20,7 @@ void main() {
         ],
       );
       final session = body['session'] as Map;
-      expect(session['model'], 'gpt-live-1');
+      expect(session['model'], 'gpt-live-1.1');
       expect(session['instructions'], '你是林埃');
       expect(session['audio'], {
         'output': {'voice': 'cedar'},
