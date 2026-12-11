@@ -4,6 +4,7 @@
 - 白板红是时序 flaky：`test/ui/whiteboard/card_rich_text_repository_screen_test.dart` 等「已保存」只给了 500ms 真实时间（50 × 10ms），CI 慢机上写富文本文件 + 提交 Drift 来不及；本地复跑 10 项全过。已把真实等待放宽到 2s（80 × 25ms），不动产品行为。
 - Windows job 红是 runner 工具链缺 unzip：`subosito/flutter-action@v2` 在 Git Bash 解压 SDK 时 `unzip: command not found`（exit 127），SDK 没装上 → 后续 `flutter test` 找不到 flutter（exit 1），构建与 4 个集成测试被跳过。已在该 job 前加一步提供 unzip（优先 Git 自带，回退 Chocolatey）。
 - 验证：改动路径 `flutter analyze` 退出码 0；该白板测试文件本地复跑 10 项全过；`ci.yml` YAML 解析通过。修复提交在 `codex/ci-green-20261212`，合入 `v3-lab` 待用户授权。
+- CI 复验（run `48844014007`，SHA `043ac7e8`）：两个原红 job 都转绿。白板 job 1348 例全过、14 例按环境跳过，目标用例 ✅；Windows job 走 Chocolatey 回退装上 unzip v6.0.0（Git 自带的不存在）→ Flutter SDK 解压成功 → `memex.exe` 构建成功 → 4 个白板集成测试与 31 项文件锁测试全过。`v3-lab` 仍停在 `58341e26`，合入待用户授权。
 
 ---
 
