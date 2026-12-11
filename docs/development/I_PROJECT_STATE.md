@@ -25,7 +25,7 @@
 - 换候选后，旧会话里的 i 连接器会报 Bad Gateway，需开新会话确认。
 
 ### 最近完成
-- 12-12 CI 自检（修复在 `codex/ci-green-20261212`，待合入 `v3-lab`）：`v3-lab` 的 CI run `48834846005` 两个 job 红，均非本轮语音改动引入——白板 job 是「已保存」等待真实时间预算只有 500ms 的时序 flaky（已放宽到 2s），Windows job 是 runner 缺 unzip 导致 Flutter SDK 未装上（已在 job 前补 unzip 步骤）。复验 run `48844014007` 两个 job 均转绿（白板 1348 例全过；Windows 构建、4 个集成测试、31 项文件锁测试全过）。
+- 12-12 CI 自检（修复在 `codex/ci-green-20261212`，待合入 `v3-lab`）：`v3-lab` 的 CI run `48834846005` 两个 job 红，均非本轮语音改动引入——白板 job 是「已保存」等待真实时间预算只有 500ms 的时序 flaky（已放宽到 2s），Windows job 是 runner 缺 unzip 导致 Flutter SDK 未装上（已在 job 前补 unzip 步骤）。复验 run `48844014007` 两个 job 均转绿（白板 1348 例全过；Windows 构建、4 个集成测试、31 项文件锁测试全过），整轮 10 个 job 全部 success，L1/L2 全绿。
 - 12-12：设置页窄屏溢出修复——模型下拉、provider 名、音色区、位置上下文的长文案在 360dp 宽度下会 RenderFlex overflow，改成单行省略并补 widget 回归测试（`test/ui/settings/widgets/voice_playback_settings_page_test.dart`）。
 - 11-22：合并 #124（时间金字塔 M2：周/月摘要生成器 + MCP `life_digest` 周期查询 + 快照周主线，待部署备用机）与 #125（GPT-Live Client Delegation 手机端接 `i_query` 与 COROS 只读工具，顺手修复 `i_mcp_query_tool.dart` 参数模式 bug）。
 - 11-21：合并 #119（A1：App 内聊天接 i MCP 只读工具，补齐刷新失败保留策略单测，`v3-lab` 与现役生产 `app-mcp-20261110` 对齐）与 #123（移除 5 个未用直接依赖，将关键修复检查迁为 `test/guards/critical_fixes_test.dart` 并删除旧脚本）。
