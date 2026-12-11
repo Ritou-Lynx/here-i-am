@@ -49,6 +49,24 @@ class _GeminiVariant {
   final String? voiceName;
 }
 
+/// MOSS 音色字段实测要试的一种写法。
+///
+/// 上游对未知字段是整条拒绝（invalid_public_request），所以每个字段名都得
+/// 单独连一次：认了才回 session.updated，不认就整条拒。
+class _MossVoiceTrial {
+  const _MossVoiceTrial({
+    required this.label,
+    required this.model,
+    this.field,
+  });
+
+  final String label;
+  final String model;
+
+  /// 要塞进 `session` 的额外字段名。空表示不带额外字段（基线）。
+  final String? field;
+}
+
 /// 只连不通话的自检：建 WebSocket、发握手消息、等到会话确认就立刻关掉。
 ///
 /// 不碰麦克风、播放器和通话音频会话。MOSS 从 `session_attached` 起按连接时长计费，
@@ -240,6 +258,9 @@ class LiveVoiceProbe {
   /// 上游已经确认只认这一种，通话路径也用同一份。
   /// 通话路径在 session.updated 之后还要发媒体模式和麦克风状态，这两步被拒同样会断，
   /// 所以自检也一起验掉；mic_state 用 `enabled: false`，不真的开麦。
+  ///
+  /// 基础握手过了之后，再实测一次音色字段：上游认不认 `voice_id` 这类字段，
+  /// 只有真连一次才知道——认了才有设置音色的路。
   static Future<LiveVoiceProbeResult> _probeMoss(
     String key,
     Duration timeout,
@@ -250,12 +271,111 @@ class LiveVoiceProbe {
       prompt: '这是一次连接自检。',
       instructions: '这是一次连接自检，不需要回答。',
     );
-    return _mossAttempt(
+    final base = await _mossAttempt(
       key,
       attach: MossLiveProtocol.attachSession(),
       update: jsonEncode(MossLiveProtocol.sessionUpdate(persona)),
       timeout: timeout,
     );
+    if (!base.ok) return base;
+    final verdict = await _probeMossVoiceFields(key, timeout);
+    return LiveVoiceProbeResult(
+      ok: true,
+      stage: 'ready',
+      message: '${base.message}\n$verdict',
+      elapsedMs: base.elapsedMs,
+    );
+  }
+
+  /// 实测上游到底认不认音色字段。
+  ///
+  /// 每个字段名单独连一次：上游把未知字段整条拒掉，所以一次只能试一个。
+  /// 1.0 是通话在用的模型，1.1 是官方文档里现在的实时模型，两边都试，
+  /// 免得把「新模型才支持」错过。模型本身不可用时结果算「不成立」，
+  /// 不能当成「字段被拒」。
+  static Future<String> _probeMossVoiceFields(
+    String key,
+    Duration timeout,
+  ) async {
+    const trials = <_MossVoiceTrial>[
+      _MossVoiceTrial(
+        label: 'voice_id',
+        model: MossLiveProtocol.model,
+        field: 'voice_id',
+      ),
+      _MossVoiceTrial(
+        label: 'voice',
+        model: MossLiveProtocol.model,
+        field: 'voice',
+      ),
+      _MossVoiceTrial(
+        label: 'speaker',
+        model: MossLiveProtocol.model,
+        field: 'speaker',
+      ),
+      _MossVoiceTrial(label: '基线（不带额外字段）', model: MossLiveProtocol.modelV11),
+      _MossVoiceTrial(
+        label: 'voice_id',
+        model: MossLiveProtocol.modelV11,
+        field: 'voice_id',
+      ),
+    ];
+    final lines = <String>[];
+    var accepted = 0;
+    var rejected = 0;
+    for (final trial in trials) {
+      final result = await _mossVoiceTrial(key, trial, timeout);
+      _log.info('MOSS 音色字段实测 ${trial.model} ${trial.label} → $result');
+      lines.add('【${trial.model} ${trial.label}】$result');
+      if (result == '接受') accepted++;
+      if (result.startsWith('拒')) rejected++;
+    }
+    final conclusion = accepted > 0
+        ? '结论：上游认了上面标「接受」的字段，MOSS 可能能设音色。'
+        : rejected > 0
+            ? '结论：上游不认这些字段，MOSS 的音色还是模型固定的。'
+            : '结论：这次没测出结果，字段名要再试。';
+    return '音色字段实测：\n${lines.join('\n')}\n$conclusion';
+  }
+
+  /// 试一个字段名。返回一句话结论，日志和设置页都看这句。
+  static Future<String> _mossVoiceTrial(
+    String key,
+    _MossVoiceTrial trial,
+    Duration timeout,
+  ) async {
+    const persona = MossPersona(
+      name: '自检',
+      aliases: <String>[],
+      prompt: '这是一次连接自检。',
+      instructions: '这是一次连接自检，不需要回答。',
+    );
+    final field = trial.field;
+    final extra = field == null
+        ? null
+        : <String, dynamic>{field: 'selfcheck-voice-id'};
+    final result = await _mossAttempt(
+      key,
+      attach: MossLiveProtocol.attachSession(),
+      update: jsonEncode(MossLiveProtocol.sessionUpdate(
+        persona,
+        extraSessionFields: extra,
+      )),
+      model: trial.model,
+      settleMs: const Duration(milliseconds: 400),
+      timeout: timeout,
+    );
+    if (result.ok) return '接受';
+    final message = result.message;
+    if (message.contains('invalid_public_request')) {
+      return '拒（字段不被接受）';
+    }
+    if (message.toLowerCase().contains('model')) {
+      return '不成立（这个模型当前不可用）';
+    }
+    if (result.stage == 'closed') return '连接被关（没给原因）';
+    if (result.stage == 'timeout') return '没等到回应';
+    return '有回应但没过：$message';
   }
 
   static Future<LiveVoiceProbeResult> _mossAttempt(
@@ -263,9 +383,11 @@ class LiveVoiceProbe {
     required String attach,
     required String update,
     required Duration timeout,
+    String model = MossLiveProtocol.model,
+    Duration settleMs = const Duration(milliseconds: 1500),
   }) async {
     final watch = Stopwatch()..start();
-    final uri = MossLiveProtocol.endpoint();
+    final uri = MossLiveProtocol.endpoint(modelId: model);
     final headers = MossLiveProtocol.headers(key);
     final samples = <String>[];
     var received = 0;
@@ -310,7 +432,7 @@ class LiveVoiceProbe {
             channel?.sink.add(MossLiveProtocol.micState(enabled: false));
             step = '媒体模式和麦克风状态';
             // 上游对这两步不一定回确认：只要这段时间里没被拒，就算通过。
-            quiet = Timer(const Duration(milliseconds: 1500), () {
+            quiet = Timer(settleMs, () {
               finish(LiveVoiceProbeResult(
                 ok: true,
                 stage: 'ready',

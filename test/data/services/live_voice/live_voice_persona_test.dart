@@ -224,6 +224,31 @@ void main() {
     expect(GeminiLiveProtocol.parse('{"goAway":{"timeLeft":"5s"}}'), isNull);
   });
 
+  test('MOSS 自检能临时塞额外字段，模型号也能换', () {
+    final update = MossLiveProtocol.sessionUpdate(
+      const MossPersona(
+        name: '自检',
+        aliases: <String>[],
+        prompt: 'p',
+        instructions: 'i',
+      ),
+      extraSessionFields: const {'voice_id': 'abc'},
+    );
+    final session = update['session'] as Map;
+    expect(session['voice_id'], 'abc');
+    expect((session['persona'] as Map).keys, ['name', 'aliases', 'prompt']);
+
+    expect(
+      MossLiveProtocol.endpoint().queryParameters['model'],
+      MossLiveProtocol.model,
+    );
+    expect(
+      MossLiveProtocol.endpoint(modelId: MossLiveProtocol.modelV11)
+          .queryParameters['model'],
+      'moss-live-1.1',
+    );
+  });
+
   test('MOSS 转写事件带整句文本', () {
     final event = MossLiveProtocol.parse(jsonEncode({
       'action': 'output.transcript.updated',

@@ -1,3 +1,13 @@
+## 2026-12-12 MOSS 音色实测：字段全被拒，音色确实是模型固定的
+- 起因：用户问 MOSS 能不能设成男声。协议层本来就没有音色项（`session.update` 只允许 persona + instructions），但官方文档另有「音色注册 / 音色设计」（产出 `voice_id`，标注供 TTS 用）。
+- 实测做法：自检加 5 次字段试探（`voice_id` / `voice` / `speaker` @ `moss-live-1.0`，再加 `moss-live-1.1` 的基线与 `voice_id`）。上游对未知字段是整条拒绝，一次只能试一个字段名。
+- 结果：`moss-live-1.0` 的三个字段名全部 `invalid_public_request`；`moss-live-1.1` 的 `voice_id` 同样被拒。**结论：MOSS-Live 音色由模型固定，换不了男声。**
+- 附带发现：`moss-live-1.1` 对本账户可用（基线握手通过），而 App 现在用的是 1.0；1.1 是官方文档里的现役实时模型（语音 + 视频）。
+- 验证：`flutter analyze`（live_voice）退出码 0；live_voice / gpt_live 85 项单测通过。已覆盖安装（APK SHA-256 `7C9E38C2C69A468D3158E1D55ADDC007D8C98AEE29BBF927539A10F381967D34`）。
+- 想换男声走 Gemini 的预置音色（设置里已有选择器，手机上存的 `achird` 就是男声）。
+
+---
+
 ## 2026-12-12 媒体层第二轮：回放换成原生 AudioTrack 长流，Gemini 认出三类帧
 - 读完 12-11 那版真机日志：Gemini 音频这次进来了（10 块共 76.8KB），但播放器只播完 2 字节那一块就卡死，13 秒后报 30 秒超时——所以仍然没声音；MOSS 每块应 100ms、实际 134~328ms、队列积压到 12，`response.ended` 之后 17 秒再没有 `input.speech.started`。
 - 根因同一个：每块单独起一次 MediaPlayer。改成原生 AudioTrack 长流（`com.memexlab.memex/pcm_stream`，USAGE_VOICE_COMMUNICATION，不抢音频焦点和音频模式），回执按 AudioTrack 真正播出的帧数对齐；旧逐块路径保留作无通道平台的兜底，且只在真要退回时才创建。
