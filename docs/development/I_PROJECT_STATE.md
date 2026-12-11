@@ -52,6 +52,7 @@
 - 摄像头按需查看 CAM2：CAM1 源码（#105）已合入但未接入 MCP server/候选，待硬件到货编译实测并做 CAM2 接入。
 
 ### 之后
+- 随身林埃（Watch-out）：需求文档与路线图草案已写（`docs/companion-first/WATCHOUT_COMPANION_PRD.md`、`WATCHOUT_COMPANION_ROADMAP.md`），待用户确认待决问题后从 M0 真机摸底开始。
 - R1 shortcut-mail 关闭前 checkpoint，留到下次换包一起做；清理生产 STATE 里的旧 sidecar 需用户单独同意。
 - 注销 / 重启强杀会话（问题 L）未修，重启后仍需手动拉起现役任务。
 - 数据中枢 P1：旧 #19 已关闭，分支 `codex/hub-golive-src-20261007` 保留作参考。
