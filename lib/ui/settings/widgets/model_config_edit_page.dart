@@ -600,6 +600,8 @@ class _ModelConfigEditPageState extends State<ModelConfigEditPage>
               padding: const EdgeInsets.only(left: 12),
               child: Text(
                 provider.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: SpringRainUiTokens.daylightTextPrimary,
                 ),
@@ -1285,7 +1287,11 @@ class _ModelConfigEditPageState extends State<ModelConfigEditPage>
                     if (value == null || value.startsWith('__')) {
                       return const SizedBox.shrink();
                     }
-                    return Text(LLMConfig.providerDisplayName(value));
+                    return Text(
+                      LLMConfig.providerDisplayName(value),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    );
                   }).toList();
                 },
                 items: _buildProviderDropdownItems(),

@@ -359,22 +359,39 @@ class _LocationContextSettingsPageState
         DropdownButtonFormField<GeocodingProvider>(
           key: ValueKey(_config.provider),
           initialValue: _config.provider,
+          isExpanded: true,
           decoration: const InputDecoration(
             border: OutlineInputBorder(),
             isDense: true,
           ),
           selectedItemBuilder: (_) => [
-            const Text('OpenStreetMap / Nominatim'),
-            Text(l10n.amapProviderName),
+            const Text(
+              'OpenStreetMap / Nominatim',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            Text(
+              l10n.amapProviderName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ],
           items: [
             const DropdownMenuItem(
               value: GeocodingProvider.openStreetMap,
-              child: Text('OpenStreetMap / Nominatim'),
+              child: Text(
+                'OpenStreetMap / Nominatim',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             DropdownMenuItem(
               value: GeocodingProvider.amap,
-              child: Text(l10n.amapProviderName),
+              child: Text(
+                l10n.amapProviderName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ],
           onChanged: (value) {
@@ -405,6 +422,7 @@ class _LocationContextSettingsPageState
         DropdownButtonFormField<LocationContextGranularity>(
           key: ValueKey(_config.granularity),
           initialValue: _config.granularity,
+          isExpanded: true,
           decoration: const InputDecoration(
             border: OutlineInputBorder(),
             isDense: true,
@@ -412,23 +430,43 @@ class _LocationContextSettingsPageState
           items: [
             DropdownMenuItem(
               value: LocationContextGranularity.city,
-              child: Text(l10n.granularityCity),
+              child: Text(
+                l10n.granularityCity,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             DropdownMenuItem(
               value: LocationContextGranularity.district,
-              child: Text(l10n.granularityDistrict),
+              child: Text(
+                l10n.granularityDistrict,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             DropdownMenuItem(
               value: LocationContextGranularity.neighborhood,
-              child: Text(l10n.granularityNeighborhood),
+              child: Text(
+                l10n.granularityNeighborhood,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             DropdownMenuItem(
               value: LocationContextGranularity.street,
-              child: Text(l10n.granularityStreet),
+              child: Text(
+                l10n.granularityStreet,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             DropdownMenuItem(
               value: LocationContextGranularity.full,
-              child: Text(l10n.granularityFullAddress),
+              child: Text(
+                l10n.granularityFullAddress,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ],
           onChanged: (value) {
@@ -452,15 +490,44 @@ class _LocationContextSettingsPageState
         DropdownButtonFormField<int>(
           key: ValueKey(_config.ttlMinutes),
           initialValue: _config.ttlMinutes,
+          isExpanded: true,
           decoration: const InputDecoration(
             border: OutlineInputBorder(),
             isDense: true,
           ),
           items: [
-            DropdownMenuItem(value: 5, child: Text(l10n.minutesShort(5))),
-            DropdownMenuItem(value: 15, child: Text(l10n.minutesShort(15))),
-            DropdownMenuItem(value: 30, child: Text(l10n.minutesShort(30))),
-            DropdownMenuItem(value: 60, child: Text(l10n.oneHour)),
+            DropdownMenuItem(
+              value: 5,
+              child: Text(
+                l10n.minutesShort(5),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            DropdownMenuItem(
+              value: 15,
+              child: Text(
+                l10n.minutesShort(15),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            DropdownMenuItem(
+              value: 30,
+              child: Text(
+                l10n.minutesShort(30),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            DropdownMenuItem(
+              value: 60,
+              child: Text(
+                l10n.oneHour,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
           onChanged: (value) {
             if (value == null) return;

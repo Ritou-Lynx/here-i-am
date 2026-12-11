@@ -25,6 +25,7 @@
 - 换候选后，旧会话里的 i 连接器会报 Bad Gateway，需开新会话确认。
 
 ### 最近完成
+- 12-12：设置页窄屏溢出修复——模型下拉、provider 名、音色区、位置上下文的长文案在 360dp 宽度下会 RenderFlex overflow，改成单行省略并补 widget 回归测试（`test/ui/settings/widgets/voice_playback_settings_page_test.dart`）。
 - 11-22：合并 #124（时间金字塔 M2：周/月摘要生成器 + MCP `life_digest` 周期查询 + 快照周主线，待部署备用机）与 #125（GPT-Live Client Delegation 手机端接 `i_query` 与 COROS 只读工具，顺手修复 `i_mcp_query_tool.dart` 参数模式 bug）。
 - 11-21：合并 #119（A1：App 内聊天接 i MCP 只读工具，补齐刷新失败保留策略单测，`v3-lab` 与现役生产 `app-mcp-20261110` 对齐）与 #123（移除 5 个未用直接依赖，将关键修复检查迁为 `test/guards/critical_fixes_test.dart` 并删除旧脚本）。
 - 11-14：合并 #120（移除 DiceBear 卡通头像改本地首字占位）、#121（GPT-Live 后台委托联网搜索）、#122（云端助手读写飞书通用方案文档）、#105（CAM1 摄像头按需查看源码，尚未接入 MCP 候选，不影响生产）。
@@ -37,7 +38,10 @@
 
 ### 进行中
 - 手机 App 仍是 2026-11-08 那次安装（基于 426d95cb 加通话页修复，不含其后合入的 #110 及更晚改动）。当前 `v3-lab` 比那次安装多 66 个提交，包括设置瘦身、去 DiceBear、账本来源标签、`i_query`、GPT-Live 委托和 M2 摘要；这些都还没装进手机。
-- 2026-12-07 本地未提交：全双工可在 GPT-Live 1.1、Gemini Live 4、MOSS Live 之间切换，人设按三家字段分开注入；设置页已修窄屏下拉溢出、加「测试连接」自检和 Gemini 音色选择。用户已装上这一版（12-08 用专用脚本覆盖安装，versionCode 113 / 1.0.30），但 Gemini / MOSS 两次尝试都没接通。12-08 自检拿到 `HTTP 402`，说明握手已到服务端、被计费/配额层拒绝（密钥有效，但账户余额、套餐或配额不覆盖这次连接），需到对应控制台核对余额与已开通的模型；自检已按状态码分类并附服务端响应体，尚未重新构建安装。
+- 2026-12-07 本地未提交：全双工可在 GPT-Live 1.1、Gemini Live 4、MOSS Live 之间切换，人设按三家字段分开注入；设置页已修窄屏下拉溢出、加「测试连接」自检和 Gemini 音色选择。用户已装上这一版（12-08 用专用脚本覆盖安装，versionCode 113 / 1.0.30），但 Gemini / MOSS 两次尝试都没接通。12-08 自检拿到 `HTTP 402`，说明握手已到服务端、被计费/配额层拒绝（密钥有效，但账户余额、套餐或配额不覆盖这次连接），需到对应控制台核对余额与已开通的模型；自检已按状态码分类并附服务端响应体。12-11 换 key、给 MOSS 充值后 402 消失，自检两家都通过。
+- 2026-12-12 媒体层第二轮（未提交、已安装）：12-11 那版真机日志显示 Gemini 音频已收到（10 块 76.8KB）但播放器卡死、仍然没声音；MOSS 逐块起播积压成卡顿。回放改成原生 AudioTrack 长流（`com.memexlab.memex/pcm_stream`，按真正播出的帧数对齐回执，旧逐块路径作兜底）；开麦改成不被别的音源打断（`record` 默认 `audioInterruption: pause`，旧回放抢焦点就会把录音暂停，这是「只有一轮」的第二个原因）并切到 `MODE_IN_COMMUNICATION` + `VOICE_COMMUNICATION`；Gemini 认出 `sessionResumptionUpdate` / `voiceActivity` / 空帧；补上行事件与麦克风现场日志。analyze 退出码 0，84 项单测通过；已覆盖安装（APK SHA-256 `8008535259FE0B10D4A11EDD1C5F09EA1DA6E85D7B94BFBB3DB7F7EEE5BE6534`），真机复测三通电话全部正常（解析失败 0、麦克风断流 0，Gemini 双向转写逐轮推进，MOSS 连续多轮且每轮回执正常），用户确认可用。
+- 2026-12-11 媒体层修复（未提交）：两家接通后，Gemini 因二进制大帧被 4096 字节上限丢弃而全程没声音（已去掉上限并加回归单测）；MOSS 按上游要求重做播放回执（上下文按序配对、播完才回 `playback.completed`、缺 id 不回执），上游收不到回执两秒即停发，是「只一轮」最可能的原因；通话中现场与播放器块间空档写进应用日志。已覆盖安装（APK SHA-256 `A357CF6C2D9EB1BE43242A5E1A051A27D32C403A591592BCE500FEEA17E17284`），真机复测待做。
+- 2026-12-11 真实拨号修复（未提交）：自检通过但真实拨号失败——应用日志证实 Gemini 整 15 秒接通超时、MOSS 0.4 秒被 `invalid_public_request` 拒；手机已存 Gemini 音色 `achird`，自检以前不带音色。MOSS 协议层改用自检验证过的形状（`attach_session` 带 `memory_scope: session`、`session.update` 用 `session` 字段）；Gemini 通话路径开始认二进制帧与字符串 `error`、接通阶段记录原始回执并写进超时文案、握手加 10 秒超时；自检改为对齐真实路径（带已存音色、验 `media.mode` + `mic_state`）。构建成功（APK SHA-256 `5B4D6BDFD091C0CABC504C075AAC8DFBE0D21C9F5231999B500AB5D1ADB844EC`），手机重连后已覆盖安装（versionCode 113 / 1.0.30）；真机接通待复测。
 - 手机 App：从最新源码重装一次后，先验收不依赖实时语音接口的改动（App 内 `i_query`（#119/#125 修复）、去 DiceBear 头像（#120）、设置瘦身（#110/#114）、账本投影（#106）、Sesame / Antigravity 来源标签）；实时通话等额度和对端可用后再验收。
 - 2026-12-10 Haru-122B（higurashi hosted beta）作为第四个全双工 provider 接入并提交：Realtime multipart 建呼叫 + REST 挂断、参考音频 WAV 归一、官方模板角色卡；真机通话成功、效果获用户认可。定案：hosted events 通道不送消息（纯语音无字幕）；中途停答与自动挂断为服务端停发（客户端上行与 ICE 健康），客户端加下行 30 秒 0 包报因收尾、静音看门狗无事件不判、6 秒 ready 兜底；同 label 多开 datachannel 会回归已禁止。语言会话级钉死、当前试用英语（`callLanguage`）。诊断日志仍全量，降级待确认；beta 额度开通日起一个月过期。
 - 2026-12-11 Haru 收尾与转向：设置加"通话语言"显式下拉（zh/en，下一通生效）；取证证实 en 卡已发送但模型仍中文（hosted 不落实 language）；双声音定案为服务端两遍开场重叠（ready 时客户端不发任何东西）。用户决定放弃 hosted beta（回合混乱、中途停发、语言不生效），接入代码保留待官方修复。下一步试 Haru-4B 本地路线（Apache 2.0、约 12GB 显存 bf16 / GGUF 可上笔记本；开源 server events 通道正常），demo 先试、接 App 需开源协议兼容分支，未开。

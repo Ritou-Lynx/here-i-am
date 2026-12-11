@@ -253,6 +253,7 @@ class _ImageGenerationSettingsPageState
             )
           : DropdownButtonFormField<String>(
               initialValue: _llmConfigKey,
+              isExpanded: true,
               decoration: const InputDecoration(
                 labelText: '使用哪一个模型配置',
               ),
@@ -292,19 +293,32 @@ class _ImageGenerationSettingsPageState
           SizedBox(height: tokens.space12),
           DropdownButtonFormField<String>(
             initialValue: _comfyModel,
+            isExpanded: true,
             decoration: const InputDecoration(labelText: '基础模型'),
             items: const [
               DropdownMenuItem(
                 value: 'juggernautXL_ragnarok.safetensors',
-                child: Text('Juggernaut XL · 写实'),
+                child: Text(
+                  'Juggernaut XL · 写实',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               DropdownMenuItem(
                 value: 'ponyDiffusionV6XL.safetensors',
-                child: Text('Pony V6 XL · 动漫'),
+                child: Text(
+                  'Pony V6 XL · 动漫',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               DropdownMenuItem(
                 value: 'cyberrealistic_final.safetensors',
-                child: Text('CyberRealistic · SD 1.5'),
+                child: Text(
+                  'CyberRealistic · SD 1.5',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
             onChanged: (value) {
