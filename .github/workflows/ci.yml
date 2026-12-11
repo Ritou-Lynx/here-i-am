@@ -212,6 +212,19 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Provide unzip for the Flutter SDK archive
+        shell: pwsh
+        # subosito/flutter-action unpacks the SDK with unzip inside Git Bash.
+        # The current windows-latest image ships no unzip on PATH, so expose
+        # Git's own copy first and fall back to Chocolatey.
+        run: |
+          $gitUnzip = 'C:\Program Files\Git\usr\bin\unzip.exe'
+          if (Test-Path $gitUnzip) {
+            Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\Git\usr\bin'
+          } else {
+            choco install unzip -y --no-progress
+            Add-Content -Path $env:GITHUB_PATH -Value 'C:\ProgramData\chocolatey\bin'
+          }
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

@@ -1,3 +1,12 @@
+## 2026-12-12 CI 自检：两个红 job 都不是本轮语音改动引入，已在任务分支做最小修复
+- 触发：`v3-lab` 推到 `58341e26` 后 CI run `48834846005` 结论 failure，`Flutter whiteboard + workbench (Linux)` 与 `Windows build + whiteboard integration` 两个 job 红。
+- 判定：`fe05b900..HEAD` 的 6 个提交没有触碰白板 / 工作台 / 桌面 / 验收任何路径，也没碰 Windows 文件锁测试文件——失败不在本轮改动范围。
+- 白板红是时序 flaky：`test/ui/whiteboard/card_rich_text_repository_screen_test.dart` 等「已保存」只给了 500ms 真实时间（50 × 10ms），CI 慢机上写富文本文件 + 提交 Drift 来不及；本地复跑 10 项全过。已把真实等待放宽到 2s（80 × 25ms），不动产品行为。
+- Windows job 红是 runner 工具链缺 unzip：`subosito/flutter-action@v2` 在 Git Bash 解压 SDK 时 `unzip: command not found`（exit 127），SDK 没装上 → 后续 `flutter test` 找不到 flutter（exit 1），构建与 4 个集成测试被跳过。已在该 job 前加一步提供 unzip（优先 Git 自带，回退 Chocolatey）。
+- 验证：改动路径 `flutter analyze` 退出码 0；该白板测试文件本地复跑 10 项全过；`ci.yml` YAML 解析通过。修复提交在 `codex/ci-green-20261212`，合入 `v3-lab` 待用户授权。
+
+---
+
 ## 2026-12-12 随身林埃（Watch-out）需求文档与路线图（纯文档）
 - 起因：用户希望醒着时林埃一直在身边，能随口记录、到点唠叨、跟进待办，并能一句话接通语音聊天。讨论后定下的方向是：感知来自用户开口，提醒靠确定性规则，人格层不直接调工具，通话端点可以替换（自己的前端、Sesame、ChatGPT），外部 App 由三星日常程序拉起。
 - 新增 `docs/companion-first/WATCHOUT_COMPANION_PRD.md`（场景、功能需求 F1–F7、麦克风交接状态机、非功能需求、复用资产、待决问题）和 `WATCHOUT_COMPANION_ROADMAP.md`（M0 真机摸底 → M1 睡前流程闭环 → M2 外部端点 → M3 耳朵 → M4 随口记录 → M5 活人感）。

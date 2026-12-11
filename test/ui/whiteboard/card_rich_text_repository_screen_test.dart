@@ -491,9 +491,9 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('card-tag-add')));
     await tester.tap(find.byKey(const ValueKey('rich_text_save_button')));
-    for (var i = 0; i < 50 && find.text('已保存').evaluate().isEmpty; i++) {
+    for (var i = 0; i < 80 && find.text('已保存').evaluate().isEmpty; i++) {
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
       );
       await tester.pump(const Duration(milliseconds: 40));
     }
@@ -510,14 +510,17 @@ void main() {
 }
 
 Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
-  for (var index = 0; index < 50; index++) {
+  // Real-time budget, not virtual time: the save path writes a rich-text
+  // file and commits Drift rows, so a loaded CI runner can need more than
+  // half a second of wall clock before the saved notice appears.
+  for (var index = 0; index < 80; index++) {
     await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
     );
     await tester.pump(const Duration(milliseconds: 40));
     if (finder.evaluate().isNotEmpty) return;
   }
-  expect(finder, findsWidgets, reason: 'widget did not appear after 2 seconds');
+  expect(finder, findsWidgets, reason: 'widget did not appear within the wait budget');
 }
 
 Future<KvStoreData?> _materializationEvidenceRow(
