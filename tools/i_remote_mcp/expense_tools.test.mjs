@@ -93,10 +93,10 @@ test('E1 candidate inlines expense_tools.mjs verbatim with node-only imports', (
   assert.deepEqual(imports, ['node:fs', 'node:path']);
 });
 
-test('E1 four frontends add, retry, update, void and read expenses against a real Core; Sesame gets none', {timeout: 90000}, async t => {
+test('E1 all approved frontends (including Sesame and App) add, retry, update, void, *_latest and read expenses against a real Core', {timeout: 90000}, async t => {
   const real = await core(t);
   const state = stateDir(t, real);
-  for (const frontend of ['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity']) {
+  for (const frontend of ['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity', 'sesame']) {
     const app = await start(t, {state, coreUrl: real.origin, frontend});
     const listed = (await app.rpc('tools/list')).result.tools;
     for (const tool of EXPENSE_TOOLS) {
@@ -144,9 +144,18 @@ test('E1 four frontends add, retry, update, void and read expenses against a rea
     const forged = await app.call('expense_log', {...add, op_id: randomUUID(), id: randomUUID(), entry: {...add.entry, source_frontend: 'sesame'}});
     assert.equal(forged.isError, true); assert.equal(forged.structuredContent.error.code, 'expense_field_not_allowed');
   }
+  // W1 (12-12): test update_latest and void_latest (idempotent on op_id retry) on Sesame.
   const sesame = await start(t, {state, coreUrl: real.origin, frontend: 'sesame'});
-  assert.equal((await sesame.rpc('tools/list')).result.tools.some(tool => tool.name.startsWith('expense_')), false);
-  assert.equal((await sesame.rpc('tools/call', {name: 'expense_log', arguments: {}})).error.code, -32602);
+  const latestId = randomUUID();
+  await sesame.call('expense_log', {action: 'add', op_id: randomUUID(), id: latestId, entry: {amount_cny: 32, item: '午饭 猪脚饭', category: 'food'}});
+  const updateLatestOp = randomUUID();
+  const updatedLatest = await sesame.call('expense_log', {action: 'update_latest', op_id: updateLatestOp, entry: {amount_cny: 28, item: '午饭 猪脚饭', category: 'food'}});
+  assert.equal(updatedLatest.isError, false); assert.equal(updatedLatest.structuredContent.id, latestId); assert.equal(updatedLatest.structuredContent.amount_cny, 28);
+  assert.deepEqual((await sesame.call('expense_log', {action: 'update_latest', op_id: updateLatestOp, entry: {amount_cny: 28, item: '午饭 猪脚饭', category: 'food'}})).structuredContent, updatedLatest.structuredContent);
+  const voidLatestOp = randomUUID();
+  const voidedLatest = await sesame.call('expense_log', {action: 'void_latest', op_id: voidLatestOp});
+  assert.equal(voidedLatest.isError, false); assert.equal(voidedLatest.structuredContent.id, latestId); assert.equal(voidedLatest.structuredContent.voided, true);
+  assert.deepEqual((await sesame.call('expense_log', {action: 'void_latest', op_id: voidLatestOp})).structuredContent, voidedLatest.structuredContent);
 });
 
 test('E1 tools need both expense.json and the food credential; expense.json is exact', {timeout: 60000}, async t => {
@@ -203,5 +212,7 @@ test('E1 handler validation and timestamps without a Core', async () => {
   await bad({...base, extra: 1}, 'expense_field_not_allowed');
   await assert.rejects(handlers.expense_day({date: '2026-02-30'}), error => error.message === 'invalid_expense_date');
   assert.deepEqual(await handlers.expense_day({}), {date: '2026-11-07', entries: [], count: 0, total_cny: 0, ai_total_cny: 0});
-  assert.throws(() => createExpenseTools({client, frontend: 'sesame'}), /invalid_expense_configuration/);
+  await bad({action: 'void_latest', op_id: randomUUID()}, 'expense_latest_not_found');
+  await bad({action: 'void_latest', op_id: randomUUID(), id: randomUUID()}, 'invalid_request');
+  assert.throws(() => createExpenseTools({client, frontend: 'unknown_frontend'}), /invalid_expense_configuration/);
 });

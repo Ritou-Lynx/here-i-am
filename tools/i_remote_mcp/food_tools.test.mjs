@@ -151,3 +151,28 @@ test('food recovery never reconstructs an existing operation after losing genera
   await assert.rejects(()=>f.handlers.food_log({action:'add',op_id:randomUUID(),id:randomUUID(),entry:entry()}),/food_retry_state_unavailable/);
   assert.equal(f.calls.length,0);
 });
+
+test('food update_latest and void_latest target latest active entry of the day and stay idempotent on retry',async()=>{
+  const f=fixture();
+  await assert.rejects(()=>f.handlers.food_log({action:'void_latest',op_id:randomUUID()}),/food_latest_not_found/);
+  const firstId=randomUUID(),secondId=randomUUID();
+  await f.handlers.food_log({action:'add',op_id:randomUUID(),id:firstId,entry:entry({eaten_at:'2026-10-24T08:30:00+08:00',meal:'breakfast',title:'早餐',items:[food({kcal:150})]})});
+  await f.handlers.food_log({action:'add',op_id:randomUUID(),id:secondId,entry:entry({eaten_at:'2026-10-24T12:30:00+08:00',meal:'lunch',title:'午餐猪脚饭',items:[food({kcal:680})]})});
+  const updateOp=randomUUID();
+  const updated=await f.handlers.food_log({action:'update_latest',op_id:updateOp,entry:entry({eaten_at:'2026-10-24T12:30:00+08:00',meal:'lunch',title:'午餐猪脚饭少饭',items:[food({kcal:520})]})});
+  assert.equal(updated.id,secondId);assert.equal(updated.revision,2);assert.equal(updated.day_totals.kcal,670);
+  // Identical retry with same op_id returns identical result without re-resolving or conflicting.
+  const retriedUpdate=await f.handlers.food_log({action:'update_latest',op_id:updateOp,entry:entry({eaten_at:'2026-10-24T12:30:00+08:00',meal:'lunch',title:'午餐猪脚饭少饭',items:[food({kcal:520})]})});
+  assert.deepEqual(retriedUpdate,updated);
+  const voidOp=randomUUID();
+  const voided=await f.handlers.food_log({action:'void_latest',op_id:voidOp});
+  assert.equal(voided.id,secondId);assert.equal(voided.revision,3);assert.equal(voided.day_totals.kcal,150);
+  // Retrying the same void_latest op_id must NOT void firstId!
+  const retriedVoid=await f.handlers.food_log({action:'void_latest',op_id:voidOp});
+  assert.deepEqual(retriedVoid,voided);
+  assert.equal((await f.handlers.food_day({})).entries.length,1);
+  assert.equal((await f.handlers.food_day({})).entries[0].id,firstId);
+  // Reject invalid argument combinations on *_latest.
+  await assert.rejects(()=>f.handlers.food_log({action:'void_latest',op_id:randomUUID(),id:firstId}),/invalid_request/);
+  await assert.rejects(()=>f.handlers.food_log({action:'void_latest',op_id:randomUUID(),base_revision:1}),/invalid_request/);
+});

@@ -458,9 +458,10 @@ export function claimFoodPhoneCredential(domains) {
 export const EXPENSE_HOOK_VERSION = 'expense-v1';
 export const EXPENSE_DOMAIN = 'expense_entries';
 export const EXPENSE_CATEGORIES = Object.freeze(['food', 'transport', 'shopping', 'daily', 'entertainment', 'housing', 'health', 'learning', 'social', 'other']);
-export const EXPENSE_FRONTENDS = Object.freeze(['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity']);
+export const EXPENSE_LEGACY_FRONTENDS = Object.freeze(['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity']);
+export const EXPENSE_FRONTENDS = Object.freeze([...EXPENSE_LEGACY_FRONTENDS, 'sesame', 'here_i_am_app']);
 const expenseField = (type, values) => ({type, required: true, ...(values ? {enum: [...values]} : {})});
-export const EXPENSE_SCHEMA = Object.freeze({
+const makeExpenseSchema = frontends => Object.freeze({
   version: 1,
   fields: {
     spent_at: expenseField('string'),
@@ -470,10 +471,12 @@ export const EXPENSE_SCHEMA = Object.freeze({
     item: expenseField('string'),
     category: expenseField('string', EXPENSE_CATEGORIES),
     note: expenseField('string'),
-    source_frontend: expenseField('string', EXPENSE_FRONTENDS),
+    source_frontend: expenseField('string', frontends),
     voided: expenseField('boolean'),
   },
 });
+export const EXPENSE_SCHEMA = makeExpenseSchema(EXPENSE_FRONTENDS);
+export const EXPENSE_LEGACY_SCHEMA = makeExpenseSchema(EXPENSE_LEGACY_FRONTENDS);
 const EXPENSE_FIELDS = Object.keys(EXPENSE_SCHEMA.fields);
 const EXPENSE_SCOPES = Object.freeze({
   writer: ['expense_entries:read', 'expense_entries:create', 'expense_entries:patch'],
@@ -552,8 +555,13 @@ export function provisionExpenseDomain(domains) {
     const row = domains.db.prepare('SELECT 1 FROM domain_registry WHERE domain=?').get(EXPENSE_DOMAIN);
     if (row) {
       const current = domains.domain(EXPENSE_DOMAIN);
-      if (current.mode !== 'authoritative' || current.requiredHooksVersion !== EXPENSE_HOOK_VERSION
-        || foodCanonicalJSON(current.schema) !== foodCanonicalJSON(EXPENSE_SCHEMA)) fail('expense_domain_conflict');
+      if (current.mode !== 'authoritative' || current.requiredHooksVersion !== EXPENSE_HOOK_VERSION) fail('expense_domain_conflict');
+      const currentJson = foodCanonicalJSON(current.schema);
+      const targetJson = foodCanonicalJSON(EXPENSE_SCHEMA);
+      if (currentJson !== targetJson) {
+        if (currentJson !== foodCanonicalJSON(EXPENSE_LEGACY_SCHEMA)) fail('expense_domain_conflict');
+        atomic.saveRuntime({...current, schema: structuredClone(EXPENSE_SCHEMA)});
+      }
     } else registerExpenseDomain(atomic, {mode: 'authoritative'});
     const original = foodPrincipalConfigs(), extended = ledgerPrincipalConfigs(), upgraded = [];
     for (const role of Object.keys(original)) {

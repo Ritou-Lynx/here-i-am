@@ -85,6 +85,7 @@ test('M1 candidate inlines life_digest.mjs verbatim with node-only imports', () 
   const source = readFileSync(new URL('./life_digest.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.equal(server.split(source.trimEnd()).length, 2, 'life_digest.mjs must appear exactly once, byte for byte');
   assert.deepEqual(candidate.LIFE_DIGEST_TOOLS, LIFE_DIGEST_TOOLS);
+  assert.doesNotMatch(source, /\$[$&`'<0-9]/, 'life_digest.mjs must not contain String.replace replacement patterns');
   assert.doesNotMatch(source, /domain_tools|personal_data_domains|coreRemember|domain-config/);
   const imports = [...source.matchAll(/(?:from\s*|import\s*\()(['"])([^'"]+)\1/g)].map(match => match[2]);
   assert.deepEqual(imports, ['node:fs', 'node:path', 'node:crypto']);
@@ -375,16 +376,137 @@ for (const [label, pick] of [['candidate', () => ({server:candidate, oauth:candi
     assert.equal(authRes.status, 302);
     const tok = await postToken(appBase, {grant_type:'authorization_code', code:new URL(authRes.headers.get('location')).searchParams.get('code'),
       client_id:reg.body.client_id, redirect_uri:APP_CALLBACK, code_verifier:verifier, resource:PUBLIC_URL + '/mcp'});
-    assert.equal(tok.status, 200); assert.equal(tok.body.scope, 'i.read');
+    assert.equal(tok.status, 200); assert.equal(tok.body.scope, 'i.read i.write');
     const sess = await initSession(appBase, tok.body.access_token);
     const appRpc = (method, params) => mcpPost(appBase, tok.body.access_token, {jsonrpc:'2.0', id:2, method, params}, {sessionId:sess.sessionId});
     const appTools = (await appRpc('tools/list')).body.result.tools.map(tool => tool.name);
+    // W1 (12-12): App frontend now exposes life_digest, life_todo and life_profile, while still excluding i_chat_turn.
     assert.ok(appTools.includes('life_digest'));
-    assert.ok(!appTools.includes('life_profile'));
-    assert.ok(!appTools.includes('life_todo'));
+    assert.ok(appTools.includes('life_profile'));
+    assert.ok(appTools.includes('life_todo'));
+    assert.ok(!appTools.includes('i_chat_turn'));
     const appProfile = (await appRpc('tools/call', {name:'life_digest', arguments:{period:'profile'}})).body.result.structuredContent;
     assert.equal(appProfile.available, true);
     assert.equal(appProfile.items.length, 2);
-    assert.match((await appRpc('tools/call', {name:'life_profile', arguments:{action:'get'}})).body.error.message, /Unknown tool/);
+    assert.equal((await appRpc('tools/call', {name:'life_profile', arguments:{action:'get'}})).body.result.structuredContent.items.length, 2);
+    assert.match((await appRpc('tools/call', {name:'i_chat_turn', arguments:{turns:[]}})).body.error.message, /Unknown tool/);
+  });
+}
+
+for (const [label, pick] of [['candidate', () => ({server:candidate, oauth:candidateOauth, writebackModule:candidateWriteback})],
+  ['mainline', () => ({server:mainServer, oauth:mainOauth, writebackModule:mainWriteback})]]) {
+  test(`Watch-out M1 ${label}: life_todo supports add, edit, reopen, undo_last in append-only inbox order`, {timeout:60000}, async t => {
+    const {stateDir, digestDir} = fixture(t);
+    // Also include a closed todo only present in today's day.todos to verify day.todos reopen fallback.
+    const todayDoc = JSON.parse(readFileSync(join(digestDir, 'days', '2026-11-07.json'), 'utf8'));
+    todayDoc.todos = [{id:'td_dayonly1', text:'日摘要里的旧待办', first_seen:'2026-11-07', status:'done'}];
+    writeFileSync(join(digestDir, 'days', '2026-11-07.json'), JSON.stringify(todayDoc));
+
+    const {call} = await start(t, {...pick(), stateDir});
+    const inboxCount = () => readdirSync(join(digestDir, 'inbox')).filter(n => n.startsWith('todo-')).length;
+
+    // Empty inbox undo fails closed
+    assert.equal((await call('life_todo', {action:'undo_last'})).structuredContent.error.code, 'life_todo_nothing_to_undo');
+
+    // 1. add -> immediately visible in list, life_digest(today), and i_chat_turn snapshot
+    const added = (await call('life_todo', {action:'add', text:'  取快递顺便买电池  '})).structuredContent;
+    assert.equal(added.recorded, true);
+    assert.match(added.id, /^td_[0-9a-f]{12}$/);
+    assert.equal(added.text, '取快递顺便买电池');
+    assert.equal(added.first_seen, '2026-11-07');
+    assert.equal(inboxCount(), 1);
+
+    let listed = (await call('life_todo', {})).structuredContent;
+    assert.deepEqual(listed.todos.map(x => [x.id, x.text]), [
+      ['td_cat00001', '买猫砂'],
+      ['td_rent0001', '给房东回消息'],
+      [added.id, '取快递顺便买电池'],
+    ]);
+
+    // 2. edit on newly added todo + edit on existing todos.json todo
+    const edited = (await call('life_todo', {action:'edit', id:added.id, text:'取快递顺便买五号电池'})).structuredContent;
+    assert.equal(edited.recorded, true);
+    assert.equal(edited.previous_text, '取快递顺便买电池');
+    assert.equal(edited.text, '取快递顺便买五号电池');
+    assert.equal(inboxCount(), 2);
+
+    await call('life_todo', {action:'edit', id:'td_cat00001', text:'买两袋豆腐猫砂'});
+    assert.equal(inboxCount(), 3);
+    listed = (await call('life_todo', {action:'list'})).structuredContent;
+    assert.equal(listed.todos.find(x => x.id === added.id).text, '取快递顺便买五号电池');
+    assert.equal(listed.todos.find(x => x.id === 'td_cat00001').text, '买两袋豆腐猫砂');
+
+    // Snapshot reflects edited & added todos immediately
+    const turn = (await call('i_chat_turn', {phase:'start', turns:[{role:'user', content:'看看待办'}]})).structuredContent;
+    assert.match(turn.life_snapshot, /买两袋豆腐猫砂/);
+    assert.match(turn.life_snapshot, /取快递顺便买五号电池/);
+
+    // 3. done -> disappears -> reopen -> reappears with edited text preserved!
+    await call('life_todo', {action:'done', id:added.id});
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === added.id), undefined);
+    const reopenedAdded = (await call('life_todo', {action:'reopen', id:added.id})).structuredContent;
+    assert.equal(reopenedAdded.recorded, true);
+    assert.equal(reopenedAdded.text, '取快递顺便买五号电池');
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === added.id).text, '取快递顺便买五号电池');
+
+    // Reopen closed items from todos.json (td_old00001) and day.todos (td_dayonly1)
+    await call('life_todo', {action:'reopen', id:'td_old00001'});
+    await call('life_todo', {action:'reopen', id:'td_dayonly1'});
+    listed = (await call('life_todo', {})).structuredContent;
+    assert.ok(listed.todos.some(x => x.id === 'td_old00001' && x.text === '已完成的事'));
+    assert.ok(listed.todos.some(x => x.id === 'td_dayonly1' && x.text === '日摘要里的旧待办'));
+
+    // Reopening an already-open todo fails closed
+    assert.equal((await call('life_todo', {action:'reopen', id:'td_rent0001'})).structuredContent.error.code, 'life_todo_already_open');
+
+    // 4. undo_last appends compensating inbox files without deleting prior files
+    const beforeUndoFiles = inboxCount();
+    // Undo reopen of td_dayonly1 -> closes it again
+    const undo1 = (await call('life_todo', {action:'undo_last'})).structuredContent;
+    assert.equal(undo1.undone_action, 'reopen');
+    assert.equal(undo1.applied_action, 'done');
+    assert.equal(undo1.id, 'td_dayonly1');
+    assert.equal(inboxCount(), beforeUndoFiles + 1);
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === 'td_dayonly1'), undefined);
+
+    // Undo reopen of td_old00001 -> closes it again
+    const undo2 = (await call('life_todo', {action:'undo_last'})).structuredContent;
+    assert.equal(undo2.id, 'td_old00001');
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === 'td_old00001'), undefined);
+
+    // Undo reopen of added.id -> back to done (closed)
+    await call('life_todo', {action:'undo_last'});
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === added.id), undefined);
+
+    // Undo done of added.id -> back to open!
+    await call('life_todo', {action:'undo_last'});
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === added.id).text, '取快递顺便买五号电池');
+
+    // Undo edit of td_cat00001 -> back to '买猫砂'!
+    const undoEditCat = (await call('life_todo', {action:'undo_last'})).structuredContent;
+    assert.equal(undoEditCat.undone_action, 'edit');
+    assert.equal(undoEditCat.text, '买猫砂');
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === 'td_cat00001').text, '买猫砂');
+
+    // Undo edit of added.id -> back to '取快递顺便买电池'
+    await call('life_todo', {action:'undo_last'});
+    assert.equal((await call('life_todo', {})).structuredContent.todos.find(x => x.id === added.id).text, '取快递顺便买电池');
+
+    // Undo add of added.id -> dropped and removed from open list
+    const undoAdd = (await call('life_todo', {action:'undo_last'})).structuredContent;
+    assert.equal(undoAdd.undone_action, 'add');
+    assert.equal(undoAdd.applied_action, 'drop');
+    assert.deepEqual((await call('life_todo', {})).structuredContent.todos.map(x => x.id), ['td_cat00001', 'td_rent0001']);
+
+    // Nothing left to undo
+    assert.equal((await call('life_todo', {action:'undo_last'})).structuredContent.error.code, 'life_todo_nothing_to_undo');
+
+    // Validation error checks
+    assert.equal((await call('life_todo', {action:'add', text:'   '})).structuredContent.error.code, 'invalid_life_todo_text');
+    assert.equal((await call('life_todo', {action:'add', text:'字'.repeat(201)})).structuredContent.error.code, 'invalid_life_todo_text');
+    assert.equal((await call('life_todo', {action:'add', id:'td_cat00001', text:'冲突'})).structuredContent.error.code, 'invalid_request');
+    assert.equal((await call('life_todo', {action:'edit', id:'td_nope0001', text:'不存在'})).structuredContent.error.code, 'life_todo_not_found');
+    assert.equal((await call('life_todo', {action:'done', id:'td_rent0001', text:'多余参数'})).structuredContent.error.code, 'invalid_request');
+    assert.equal((await call('life_todo', {action:'list', id:'td_rent0001'})).structuredContent.error.code, 'invalid_request');
   });
 }

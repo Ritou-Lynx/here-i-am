@@ -8,7 +8,7 @@ export class ExpenseInputError extends Error {}
 const expenseFail = code => { throw new ExpenseInputError(code); };
 const expenseObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const EXPENSE_DOMAIN_NAME = 'expense_entries';
-export const EXPENSE_TOOL_FRONTENDS = Object.freeze(['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity']);
+export const EXPENSE_TOOL_FRONTENDS = Object.freeze(['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity', 'sesame', 'here_i_am_app']);
 export const EXPENSE_CATEGORY_NAMES = Object.freeze(['food', 'transport', 'shopping', 'daily', 'entertainment', 'housing', 'health', 'learning', 'social', 'other']);
 const EXPENSE_ID_SCHEMA = {type: 'string', minLength: 1, maxLength: 200};
 const EXPENSE_HINT = '分类：food 吃喝、transport 交通、shopping 购物、daily 日用、entertainment 娱乐、housing 住房水电、health 医疗健康、learning 学习、social 社交人情、other 其他。';
@@ -28,12 +28,13 @@ const expenseEntrySchema = {
 export const EXPENSE_TOOLS = Object.freeze([
   {name: 'expense_log', requiredScope: 'i.write',
     description: '记一笔花销到 Here I Am 的共同账本（手机 App 同步后显示在账本里）。用户说“帮我记一下今天花了多少钱买了什么”时用这个工具，不要用 i_remember。只记支出；收入、转账、借还款请让用户在 App 里记。'
-      + ' action 为 add/update/void：add 新记一笔；update 改一笔（带完整 entry）；void 撤销记错的一笔。新意图用新的 UUID op_id，add 时 id 也用新 UUID；重试时保留原参数和原 op_id。update/void 必须带 base_revision（上次返回的 revision）。'
+      + ' action 为 add/update/void/update_latest/void_latest：add 新记一笔；update 改指定 id 的一笔（带完整 entry 与 base_revision）；void 撤销指定 id 的一笔（带 base_revision）；'
+      + ' 用户随口说“刚才那笔记错了，删掉/改成 XX”时直接用 void_latest 或 update_latest（自动定位当日最新一条有效花销，无需传 id 和 base_revision）。新意图用新的 UUID op_id，add 时 id 也用新 UUID；重试时保留原参数和原 op_id。'
       + ' 写入后把金额、分类和当天合计告诉用户。' + EXPENSE_HINT,
     inputSchema: {type: 'object', properties: {
-      action: {type: 'string', enum: ['add', 'update', 'void']}, op_id: EXPENSE_ID_SCHEMA, id: EXPENSE_ID_SCHEMA,
-      base_revision: {type: 'integer', minimum: 1}, entry: expenseEntrySchema,
-    }, required: ['action', 'op_id', 'id'], additionalProperties: false},
+      action: {type: 'string', enum: ['add', 'update', 'void', 'update_latest', 'void_latest']}, op_id: EXPENSE_ID_SCHEMA, id: EXPENSE_ID_SCHEMA,
+      base_revision: {type: 'integer', minimum: 1}, date: {type: 'string', format: 'date', description: 'YYYY-MM-DD，仅 update_latest / void_latest 可选（默认今天）。'}, entry: expenseEntrySchema,
+    }, required: ['action', 'op_id'], additionalProperties: false},
     annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false}},
   {name: 'expense_day', requiredScope: 'i.read',
     description: '读取某一天（默认今天，北京时间自然日）经 expense_log 记下的未撤销花销和合计。只含 AI 端记的账，App 里手记的不在这里。',
@@ -162,14 +163,24 @@ export function createExpenseTools({client, frontend, timeZone = 'Asia/Shanghai'
     async expense_log(args = {}) {
       if (!expenseObject(args)) expenseFail('invalid_request');
       if (Object.keys(args).some(key => !Object.hasOwn(properties, key))) expenseFail('expense_field_not_allowed');
-      if (!['action', 'op_id', 'id'].every(key => Object.hasOwn(args, key))) expenseFail('invalid_request');
-      if (!['add', 'update', 'void'].includes(args.action)) expenseFail('invalid_action');
-      if (!expenseUuid(args.op_id) || !expenseUuid(args.id) || args.op_id === args.id) expenseFail('invalid_id');
-      if (args.action === 'add' ? args.base_revision !== undefined : !Number.isSafeInteger(args.base_revision) || args.base_revision < 1) expenseFail('invalid_base');
-      if (args.action === 'void' ? args.entry !== undefined : args.entry === undefined) expenseFail('invalid_request');
-      const entry = args.action === 'void' ? null : checkExpenseEntry(args.entry);
+      if (!['action', 'op_id'].every(key => Object.hasOwn(args, key))) expenseFail('invalid_request');
+      if (!['add', 'update', 'void', 'update_latest', 'void_latest'].includes(args.action)) expenseFail('invalid_action');
+      const isLatest = args.action === 'update_latest' || args.action === 'void_latest';
+      const isVoid = args.action === 'void' || args.action === 'void_latest';
+      if (!expenseUuid(args.op_id)) expenseFail('invalid_id');
+      if (isLatest) {
+        if (args.id !== undefined || args.base_revision !== undefined) expenseFail('invalid_request');
+        if (args.date !== undefined && !expenseDate(args.date)) expenseFail('invalid_expense_date');
+      } else {
+        if (!Object.hasOwn(args, 'id')) expenseFail('invalid_request');
+        if (!expenseUuid(args.id) || args.op_id === args.id) expenseFail('invalid_id');
+        if (args.date !== undefined) expenseFail('invalid_request');
+        if (args.action === 'add' ? args.base_revision !== undefined : !Number.isSafeInteger(args.base_revision) || args.base_revision < 1) expenseFail('invalid_base');
+      }
+      if (isVoid ? args.entry !== undefined : args.entry === undefined) expenseFail('invalid_request');
+      const entry = isVoid ? null : checkExpenseEntry(args.entry);
       const kind = args.action === 'add' ? 'create' : 'patch';
-      const fingerprint = JSON.stringify([args.action, args.id, args.base_revision ?? 0, entry]);
+      const fingerprint = JSON.stringify([args.action, isLatest ? (args.date ?? null) : args.id, args.base_revision ?? 0, entry]);
       let cached = intents.get(args.op_id);
       if (cached && cached.fingerprint !== fingerprint) expenseFail('idempotency_conflict');
       if (!cached) {
@@ -177,7 +188,15 @@ export function createExpenseTools({client, frontend, timeZone = 'Asia/Shanghai'
         if (prior.http_status === 200) expenseFail('expense_retry_state_unavailable');
         if (prior.http_status !== 404) expenseFail(prior.error?.code ?? 'core_unavailable');
         const stamp = now();
-        cached = {fingerprint, stamp, created_at: new Date(stamp).toISOString(), expires_at: new Date(stamp + 60 * 86400000).toISOString()};
+        let targetId = args.id, targetBaseRevision = kind === 'create' ? 0 : args.base_revision;
+        if (isLatest) {
+          const current = await day(args.date ?? localDate(stamp));
+          const latest = current.entries[current.entries.length - 1];
+          if (!latest) expenseFail('expense_latest_not_found');
+          targetId = latest.id;
+          targetBaseRevision = latest.revision;
+        }
+        cached = {fingerprint, stamp, targetId, targetBaseRevision, created_at: new Date(stamp).toISOString(), expires_at: new Date(stamp + 60 * 86400000).toISOString()};
         if (intents.size >= 1024) intents.delete(intents.keys().next().value);
         intents.set(args.op_id, cached);
       }
@@ -189,12 +208,12 @@ export function createExpenseTools({client, frontend, timeZone = 'Asia/Shanghai'
           ...(timed ? {spent_at: timed, local_date: localDate(Date.parse(timed))} : {}), voided: false,
           ...(kind === 'create' ? {source_frontend: frontend} : {})};
       }
-      const intent = {op_id: args.op_id, id: args.id, base_revision: kind === 'create' ? 0 : args.base_revision, kind, actor: 'agent_inferred',
+      const intent = {op_id: args.op_id, id: cached.targetId, base_revision: cached.targetBaseRevision, kind, actor: 'agent_inferred',
         created_at: cached.created_at, expires_at: cached.expires_at,
         ...(kind === 'create' ? {data, provenance: {source: 'expense_log', source_refs: [], import_batch_id: null}} : {patch: data})};
       const result = await client.submit(intent);
       if (!['accepted', 'duplicate'].includes(result.outcome)) return result;
-      const record = result.record ?? (await client.record(args.id)).record;
+      const record = result.record ?? (await client.record(cached.targetId)).record;
       if (!record?.data) expenseFail('expense_record_unavailable');
       const snapshot = await day(record.data.local_date);
       return {id: record.id, revision: record.revision, local_date: record.data.local_date, amount_cny: record.data.amount_cny,

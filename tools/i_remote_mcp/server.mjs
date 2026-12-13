@@ -7,7 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { OAuthServer, chatgptEnabledFromEnv, geminiEnabledFromEnv, antigravityEnabledFromEnv, sesameEnabledFromEnv, appEnabledFromEnv, revokeAll, setPassphrase } from './oauth.mjs';
 import { readFileSync } from 'node:fs';
-import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';
+import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, createNotesDiaryDomainTools, createWatchoutDomainTools, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';
 import { HEART_RATE_DEFAULT_PORT, createHeartRateIngestServer } from './heart_rate.mjs';
 import { createRequestDiagnostics, createJsonlDiagnosticWriter } from './diagnostics.mjs';
 import {
@@ -54,8 +54,11 @@ const DEFAULT_ALLOWED_ORIGINS = ['https://claude.ai', 'https://claude.com'];
 const CHATGPT_ORIGIN = 'https://chatgpt.com';
 const CHATGPT_CORS_HEADERS = ['accept', 'authorization', 'content-type', 'mcp-session-id', 'mcp-protocol-version'];
 const APP_TOOL_NAMES = Object.freeze([
-  'notes_recent', 'notes_search', 'notes_read', 'life_digest', 'study_today',
-  'study_source', 'study_progress', 'heart_rate', 'food_day', 'expense_day',
+  'notes_recent', 'notes_search', 'notes_read', 'notes_append',
+  'life_digest', 'life_todo', 'life_profile',
+  'study_today', 'study_source', 'study_progress',
+  'heart_rate', 'food_day', 'food_log', 'expense_day', 'expense_log',
+  'watchout_today', 'watchout_item', 'watchout_lesson',
 ]);
 
 // 生产用读取层：动态加载 tools/i_memory/i_memory_read.mjs 的 openReadModel。
@@ -99,11 +102,14 @@ export function createApp({
   if (typeof getReadModel !== 'function') throw new Error('getReadModel is required');
   const studyTools = createStudyDomainTools({ stateDir, now });
   const heartRate = createHeartRateDomainTools({ stateDir, now });
-  const writeEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback || coreRemember || domainTools?.tools.some(tool => tool.requiredScope === 'i.write') || studyTools);
+  const lifeDigest = createLifeDigestDomainTools({ stateDir, now });
+  const notesDiary = createNotesDiaryDomainTools({ stateDir, now });
+  const watchout = createWatchoutDomainTools({ stateDir, now });
+  const writeEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback || coreRemember || domainTools?.tools.some(tool => tool.requiredScope === 'i.write') || studyTools || lifeDigest || notesDiary || watchout);
   const oauth = new OAuthServer({ stateDir, publicUrl, now, options: oauthOptions, writeEnabled, chatgptEnabled, geminiEnabled, antigravityEnabled, sesameEnabled, appEnabled });
   if(domainTools&&(domainTools.tools.some(tool=>!WEB_DOMAIN_TOOLS.includes(tool.name))||Object.keys(domainTools.handlers).some(name=>!domainTools.tools.some(tool=>tool.name===name))))throw new Error('planner_tools_forbidden_on_web');
-  const handlers = {...createToolHandlers({ getReadModel, identityLoader, now, timeZone, writeback, coreRemember }),...domainTools?.handlers,...studyTools?.claude_web.handlers,...heartRate?.handlers};
-  const tools = [...listTools({ writeEnabled:Boolean(writeback),coreRemember:Boolean(coreRemember) }),...(domainTools?.tools??[]),...(studyTools?.claude_web.tools??[]),...(heartRate?.tools??[])];
+  const handlers = {...createToolHandlers({ getReadModel, identityLoader, now, timeZone, writeback, coreRemember }),...domainTools?.handlers,...studyTools?.claude_web.handlers,...heartRate?.handlers,...notesDiary?.handlers};
+  const tools = [...listTools({ writeEnabled:Boolean(writeback),coreRemember:Boolean(coreRemember) }),...(domainTools?.tools??[]),...(studyTools?.claude_web.tools??[]),...(heartRate?.tools??[]),...(notesDiary?.tools??[])];
   // These handlers are selected only from the verified OAuth token, never MCP arguments.
   const chatgptDomainTools = (domainTools?.tools ?? []).filter(tool => ['week_get', 'day_get', 'food_log', 'food_day'].includes(tool.name));
   const chatgptHandlers = { ...createToolHandlers({ getReadModel, identityLoader, now, timeZone,
@@ -111,55 +117,67 @@ export function createApp({
     frontend: 'chatgpt_web' }),
     ...Object.fromEntries(chatgptDomainTools.map(tool => [tool.name, domainTools.handlers[tool.name]])),
     ...studyTools?.chatgpt_web.handlers,
-    ...heartRate?.handlers };
+    ...heartRate?.handlers,
+    ...notesDiary?.handlers };
   if (writeEnabled && !chatgptWriteback) {
     chatgptHandlers.i_chat_turn = async () => { throw new WritebackInputError('frontend_not_paired:chatgpt_web'); };
   }
   const chatgptTools = [...listTools({ writeEnabled, frontend: 'chatgpt_web' }),
-    ...chatgptDomainTools, ...(studyTools?.chatgpt_web.tools ?? []), ...(heartRate?.tools ?? [])];
+    ...chatgptDomainTools, ...(studyTools?.chatgpt_web.tools ?? []), ...(heartRate?.tools ?? []), ...(notesDiary?.tools ?? [])];
   const geminiHandlers = { ...createToolHandlers({ getReadModel, identityLoader, now, timeZone,
     writeback: geminiWriteback,
     frontend: 'gemini_web' }),
     // G1 (11-05): Gemini now calls tools, so it gets the ChatGPT set.
     ...Object.fromEntries(chatgptDomainTools.map(tool => [tool.name, domainTools.handlers[tool.name]])),
     ...studyTools?.gemini_web.handlers,
-    ...heartRate?.handlers };
+    ...heartRate?.handlers,
+    ...notesDiary?.handlers };
   if (writeEnabled && !geminiWriteback) {
     geminiHandlers.i_chat_turn = async () => { throw new WritebackInputError('frontend_not_paired:gemini_web'); };
   }
   const geminiTools = [...listTools({ writeEnabled, frontend: 'gemini_web' }),
-    ...chatgptDomainTools, ...(studyTools?.gemini_web.tools ?? []), ...(heartRate?.tools ?? [])];
+    ...chatgptDomainTools, ...(studyTools?.gemini_web.tools ?? []), ...(heartRate?.tools ?? []), ...(notesDiary?.tools ?? [])];
   const antigravityHandlers = { ...createToolHandlers({ getReadModel, identityLoader, now, timeZone,
     writeback: antigravityWriteback,
     frontend: 'antigravity' }),
     ...Object.fromEntries(chatgptDomainTools.map(tool => [tool.name, domainTools.handlers[tool.name]])),
-    ...heartRate?.handlers };
+    ...heartRate?.handlers,
+    ...notesDiary?.handlers };
   if (writeEnabled && !antigravityWriteback) {
     antigravityHandlers.i_chat_turn = async () => { throw new WritebackInputError('frontend_not_paired:antigravity'); };
   }
   const antigravityTools = [...listTools({ writeEnabled, frontend: 'antigravity' }),
-    ...chatgptDomainTools, ...(heartRate?.tools ?? [])];
-  const sesameDomainTools = (domainTools?.tools ?? []).filter(tool => ['week_get', 'day_get'].includes(tool.name));
+    ...chatgptDomainTools, ...(heartRate?.tools ?? []), ...(notesDiary?.tools ?? [])];
+  const sesameDomainTools = chatgptDomainTools;
   const sesameHandlers = { ...createToolHandlers({ getReadModel, identityLoader, now, timeZone,
     writeback: sesameWriteback,
     frontend: 'sesame' }),
     ...Object.fromEntries(sesameDomainTools.map(tool => [tool.name, domainTools.handlers[tool.name]])),
-    ...heartRate?.handlers };
+    ...studyTools?.sesame.handlers,
+    ...heartRate?.handlers,
+    ...notesDiary?.handlers };
   if (writeEnabled && !sesameWriteback) {
     sesameHandlers.i_chat_turn = async () => { throw new WritebackInputError('frontend_not_paired:sesame'); };
   }
   const sesameTools = [...listTools({ writeEnabled, frontend: 'sesame' }),
-    ...sesameDomainTools.map(tool => ({ ...tool, requiredScope: 'i.read' })), ...(heartRate?.tools ?? [])];
+    ...sesameDomainTools, ...(studyTools?.sesame.tools ?? []), ...(heartRate?.tools ?? []), ...(notesDiary?.tools ?? [])];
   // M1: life_digest / life_todo for every frontend; i_chat_turn start also returns a short life snapshot.
-  const lifeDigest = createLifeDigestDomainTools({ stateDir, now });
   if (lifeDigest) {
     for (const [frontendHandlers, frontendTools] of [[handlers, tools], [chatgptHandlers, chatgptTools], [geminiHandlers, geminiTools],
       [antigravityHandlers, antigravityTools], [sesameHandlers, sesameTools]]) lifeDigest.attach(frontendHandlers, frontendTools, { writeback, getReadModel });
   }
-  // A1 app frontend: a separate read-only surface; never inherit the chat or write handlers.
-  const appTools = tools.filter(tool => APP_TOOL_NAMES.includes(tool.name))
-    .map(tool => ({ ...tool, requiredScope: 'i.read' }));
-  const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, handlers[tool.name]]));
+  if (watchout) {
+    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],
+      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {
+      watchout.attach(frontendHandlers, frontendTools, { frontend });
+    }
+  }
+  // A1 + W1 app frontend: separate domain surface (approved read and domain write tools; never i_chat_turn or i_remember).
+  const appWatchout = watchout?.forFrontend('here_i_am_app') ?? null;
+  const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_')), ...appWatchout.tools] : tools;
+  const appSourceHandlers = appWatchout ? { ...handlers, ...appWatchout.handlers } : handlers;
+  const appTools = appSourceTools.filter(tool => APP_TOOL_NAMES.includes(tool.name));
+  const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, appSourceHandlers[tool.name]]));
   const origins = new Set([...allowedOrigins, oauth.issuer, ...(chatgptEnabled ? [CHATGPT_ORIGIN] : [])]);
   const sessions = new Map();
 

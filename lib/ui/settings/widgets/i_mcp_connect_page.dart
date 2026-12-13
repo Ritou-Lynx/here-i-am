@@ -6,7 +6,7 @@ import 'package:memex/agent/mcp/mcp_oauth.dart';
 import 'package:memex/data/services/i_mcp_service.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-/// Connects the app to the read-only i MCP OAuth frontend.
+/// Connects the app to the i MCP OAuth frontend (read and controlled write).
 class IMcpConnectPage extends StatefulWidget {
   const IMcpConnectPage({super.key});
 
@@ -89,7 +89,7 @@ class _IMcpConnectPageState extends State<IMcpConnectPage> {
         clientId: clientId,
         redirectUri: iMcpRedirectUri,
         state: state,
-        scope: 'i.read',
+        scope: 'i.read i.write',
       );
 
       final controller = WebViewController()
@@ -265,7 +265,7 @@ class _IMcpConnectPageState extends State<IMcpConnectPage> {
               Text(_status, style: Theme.of(context).textTheme.titleMedium),
               if (_toolCount != null) ...[
                 const SizedBox(height: 4),
-                Text('当前只读工具数：$_toolCount'),
+                Text('当前可用工具数：$_toolCount'),
               ],
               if (_error != null) ...[
                 const SizedBox(height: 12),
@@ -297,6 +297,13 @@ class _IMcpConnectPageState extends State<IMcpConnectPage> {
               if (_loading) ...[
                 const SizedBox(height: 12),
                 const LinearProgressIndicator(),
+              ],
+              if (_webViewController == null) ...[
+                const SizedBox(height: 16),
+                Text(
+                  '授权后可在手机上查询并记录饮食、账本、飞书日记、待办与随身提醒；若旧连接提示权限不足，断开重连一次即可',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ],
               if (_webViewController != null) ...[
                 const SizedBox(height: 16),

@@ -27,6 +27,8 @@ class CoreExpenseLedgerProjector {
     'chatgpt_web': 'ChatGPT',
     'gemini_web': 'Gemini',
     'antigravity': 'Antigravity',
+    'sesame': 'Sesame',
+    'here_i_am_app': 'Here I Am',
   };
 
   static String entryIdFor(String recordId) =>

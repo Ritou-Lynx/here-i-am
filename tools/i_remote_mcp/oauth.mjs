@@ -349,7 +349,7 @@ export class OAuthServer {
       grant_types: grantTypes,
       response_types: ['code'],
       token_endpoint_auth_method: 'none',
-      scope: exactFrontend === 'here_i_am_app' ? SCOPE : this.grantedScope,
+      scope: this.grantedScope,
     };
     const clients = this.store.state.clients;
     clients[clientId] = client;
@@ -399,7 +399,7 @@ export class OAuthServer {
         code_challenge: challenge,
         code_challenge_method: 'S256',
         scope: get('scope'),
-        granted_scope: frontendForRedirectUri(redirectUri) === 'here_i_am_app' ? SCOPE : this.grantedScope,
+        granted_scope: this.grantedScope,
         resource,
         response_type: 'code',
       },
@@ -445,7 +445,7 @@ export class OAuthServer {
       frontend: frontendForRedirectUri(params.redirect_uri),
       code_challenge: params.code_challenge,
       resource: this.resource,
-      scope: frontendForRedirectUri(params.redirect_uri) === 'here_i_am_app' ? SCOPE : this.grantedScope,
+      scope: this.grantedScope,
       expires_at: this.now() + this.options.authCodeTtlMs,
       used: false,
     };
@@ -562,7 +562,7 @@ export class OAuthServer {
   }
 
   #issueTokens(clientId, familyId, scope, frontend) {
-    scope = frontend === 'here_i_am_app' ? SCOPE : this.#limitScope(scope);
+    scope = this.#limitScope(scope);
     const now = this.now();
     const accessToken = newToken('iat');
     const refreshToken = newToken('irt');
@@ -627,7 +627,7 @@ export class OAuthServer {
     const frontend = frontendForRecord(record, this.store.state.clients[record.client_id], this.chatgptEnabled, this.geminiEnabled, this.antigravityEnabled, this.sesameEnabled, this.appEnabled);
     if (!frontend) return { ok: false, error: 'invalid_token' };
     // 服务关闭写回后，旧的写令牌也只按当前支持的 scope 生效。
-    const scopes = frontend === 'here_i_am_app' ? [SCOPE] : String(record.scope ?? SCOPE).split(' ').filter((s) => this.supportedScopes.includes(s));
+    const scopes = String(record.scope ?? SCOPE).split(' ').filter((s) => this.supportedScopes.includes(s));
     return {
       ok: true,
       familyId: record.family_id,

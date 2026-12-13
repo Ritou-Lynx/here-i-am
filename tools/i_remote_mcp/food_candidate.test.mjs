@@ -137,8 +137,9 @@ test('N2b provision stdin, three OAuth frontends and real Core add/update/void m
   assert.deepEqual((await gemini.rpc('tools/list')).result.tools.map(tool=>tool.name),['i_context','i_recall','food_log','food_day']);
   assert.equal((await gemini.call('food_day',{})).isError,false);
   const sesame=await start(t,{stateDir,coreUrl:real.coreOrigin,frontend:'sesame'});
-  assert.deepEqual((await sesame.rpc('tools/list')).result.tools.map(tool=>tool.name),['i_context','i_recall']);
-  assert.equal((await sesame.rpc('tools/call',{name:'food_log',arguments:{}})).error.code,-32602);
+  // W1 (12-12): Sesame now gets full food tools as well.
+  assert.deepEqual((await sesame.rpc('tools/list')).result.tools.map(tool=>tool.name),['i_context','i_recall','food_log','food_day']);
+  assert.equal((await sesame.call('food_day',{})).isError,false);
 });
 
 test('N2b missing credential preserves four frontend lists including paired writeback', {timeout:30000},async t=>{

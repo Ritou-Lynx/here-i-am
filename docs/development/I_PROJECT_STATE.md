@@ -40,7 +40,7 @@
 ### 进行中
 - 手机 App 仍是 2026-11-08 那次安装（基于 426d95cb 加通话页修复，不含其后合入的 #110 及更晚改动）。当前 `v3-lab` 比那次安装多 66 个提交，包括设置瘦身、去 DiceBear、账本来源标签、`i_query`、GPT-Live 委托和 M2 摘要；这些都还没装进手机。
 - 2026-12-07 本地未提交：全双工可在 GPT-Live 1.1、Gemini Live 4、MOSS Live 之间切换，人设按三家字段分开注入；设置页已修窄屏下拉溢出、加「测试连接」自检和 Gemini 音色选择。用户已装上这一版（12-08 用专用脚本覆盖安装，versionCode 113 / 1.0.30），但 Gemini / MOSS 两次尝试都没接通。12-08 自检拿到 `HTTP 402`，说明握手已到服务端、被计费/配额层拒绝（密钥有效，但账户余额、套餐或配额不覆盖这次连接），需到对应控制台核对余额与已开通的模型；自检已按状态码分类并附服务端响应体。12-11 换 key、给 MOSS 充值后 402 消失，自检两家都通过。
-- 2026-12-12 MOSS 音色实测（未提交、已装包）：用户问能不能给 MOSS 设男声。自检加 5 次字段试探——`voice_id` / `voice` / `speaker` @ `moss-live-1.0`，以及 `moss-live-1.1` 的基线与 `voice_id`。结果 1.0 三个字段名与 1.1 的 `voice_id` 全被 `invalid_public_request` 拒掉，**MOSS-Live 音色确认由模型固定、换不了男声**；想换男声走 Gemini 预置音色（设置里已有选择器）。附带发现 `moss-live-1.1` 对本账户可用（基线通过），App 仍在用 1.0，待定是否切换。analyze 退出码 0，85 项单测通过，APK SHA-256 `7C9E38C2C69A468D3158E1D55ADDC007D8C98AEE29BBF927539A10F381967D34`。
+- 2026-12-13 本地源码已改用 [MOSS Live 1.1](https://platform.moss.cn/docs/models/moss-live-1.1)，沿用原模型偏好和密钥。设置 → 语音播放 → 全双工通话可选模型默认、沐沐（男声）、暖暖（女声）或自定义 Voice ID。按[实时接口](https://platform.moss.cn/docs/reference/moss-live/)单独发送 `change_voice`，核对 `voice_changed.data.name` 后再配置人设。12-12 的测试仅说明会话配置字段被拒，固定音色结论已撤回。自检使用页面当前音色（含尚未保存的 ID），保存后下次拨号生效。相关静态分析退出码 0，100 项测试通过。隔离构建 hereIAmV3 Debug APK 成功，已核对包名和签名并覆盖安装，回读 APK 一致，主界面已启动。未使用真实账户试听。
 - 2026-12-12 媒体层第二轮（已提交、真机复测通过）：12-11 那版真机日志显示 Gemini 音频已收到（10 块 76.8KB）但播放器卡死、仍然没声音；MOSS 逐块起播积压成卡顿。回放改成原生 AudioTrack 长流（`com.memexlab.memex/pcm_stream`，按真正播出的帧数对齐回执，旧逐块路径作兜底）；开麦改成不被别的音源打断（`record` 默认 `audioInterruption: pause`，旧回放抢焦点就会把录音暂停，这是「只有一轮」的第二个原因）并切到 `MODE_IN_COMMUNICATION` + `VOICE_COMMUNICATION`；Gemini 认出 `sessionResumptionUpdate` / `voiceActivity` / 空帧；补上行事件与麦克风现场日志。analyze 退出码 0，84 项单测通过；已覆盖安装（APK SHA-256 `8008535259FE0B10D4A11EDD1C5F09EA1DA6E85D7B94BFBB3DB7F7EEE5BE6534`），真机复测三通电话全部正常（解析失败 0、麦克风断流 0，Gemini 双向转写逐轮推进，MOSS 连续多轮且每轮回执正常），用户确认可用。
 - 2026-12-11 媒体层修复（未提交）：两家接通后，Gemini 因二进制大帧被 4096 字节上限丢弃而全程没声音（已去掉上限并加回归单测）；MOSS 按上游要求重做播放回执（上下文按序配对、播完才回 `playback.completed`、缺 id 不回执），上游收不到回执两秒即停发，是「只一轮」最可能的原因；通话中现场与播放器块间空档写进应用日志。已覆盖安装（APK SHA-256 `A357CF6C2D9EB1BE43242A5E1A051A27D32C403A591592BCE500FEEA17E17284`），真机复测待做。
 - 2026-12-11 真实拨号修复（未提交）：自检通过但真实拨号失败——应用日志证实 Gemini 整 15 秒接通超时、MOSS 0.4 秒被 `invalid_public_request` 拒；手机已存 Gemini 音色 `achird`，自检以前不带音色。MOSS 协议层改用自检验证过的形状（`attach_session` 带 `memory_scope: session`、`session.update` 用 `session` 字段）；Gemini 通话路径开始认二进制帧与字符串 `error`、接通阶段记录原始回执并写进超时文案、握手加 10 秒超时；自检改为对齐真实路径（带已存音色、验 `media.mode` + `mic_state`）。构建成功（APK SHA-256 `5B4D6BDFD091C0CABC504C075AAC8DFBE0D21C9F5231999B500AB5D1ADB844EC`），手机重连后已覆盖安装（versionCode 113 / 1.0.30）；真机接通待复测。
@@ -52,8 +52,11 @@
 - 心率：夜间记录导出后对照 COROS 定判睡阈值（H1）。
 - 摄像头按需查看 CAM2：CAM1 源码（#105）已合入但未接入 MCP server/候选，待硬件到货编译实测并做 CAM2 接入。
 
+### 进行中（新增）
+- 2026-12-12 随身林埃（Watch-out）定稿与 M1 源码完成（未提交、未部署）：PRD 与路线图已按“M1 MCP 闭环 → M2 三档耳机/无耳机自适应提醒与包名触发 → M3 宝贝/宝贝宝贝本地唤醒词 → M4 通话旁路督导”定稿；M1 已实现 `notes_append`（飞书日记追加、块级撤回与 `event_date` 次日补记标记，配合 `notes_*` 及 `life_digest` 日/周摘要跨天发生日归属）、`watchout_today/watchout_item/watchout_lesson`（兼容 `watchout.daily_outline.v1` 动态 `W/N/B` 锚点与 `wake` 平移、星期排期、跨日进阶 `set_stage`、每日指标 `log_metric` 与周日 7 日复盘均值/连续超阈值预警、待跟进、情境教训、一次性通话简报及 `i_context`/`i_chat_turn` 热注入）、`life_todo`（含生成器 `mergeTodos`）增删改重开撤回、`expense_log`/`food_log` 的 `update_latest/void_latest`、Sesame 全工具开放与手机端受控写入网关 `i_action`（MCP server 候选 `8a33c353`、oauth `ac7106c4`，Core `expense_entries` 支持 `sesame`/`here_i_am_app` 幂等扩 schema）。Node MCP/Core/摘要单测与 Flutter 相关单测、`dart analyze` 全绿；待用户确认后接入私有 `outline.json` / `notes_diary.json` / `watchout.json` 并执行生产 Core+MCP 换候选，随后进入 M2。
+
 ### 之后
-- 随身林埃（Watch-out）：需求文档与路线图草案已写（`docs/companion-first/WATCHOUT_COMPANION_PRD.md`、`WATCHOUT_COMPANION_ROADMAP.md`），待用户确认待决问题后从 M0 真机摸底开始。
+- 随身林埃（Watch-out）M2–M4：M2 手机端三档提醒引擎 + 耳机/无耳机自适应播报 + 包名白名单情境触发 + 线控随口记；M3 `sherpa-onnx` 本地唤醒词（“宝贝 / 宝贝宝贝”）真机摸底与落地；M4 常驻通话旁路督导与外部编排。
 - R1 shortcut-mail 关闭前 checkpoint，留到下次换包一起做；清理生产 STATE 里的旧 sidecar 需用户单独同意。
 - 注销 / 重启强杀会话（问题 L）未修，重启后仍需手动拉起现役任务。
 - 数据中枢 P1：旧 #19 已关闭，分支 `codex/hub-golive-src-20261007` 保留作参考。
