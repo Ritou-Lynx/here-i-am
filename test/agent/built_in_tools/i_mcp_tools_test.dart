@@ -23,7 +23,7 @@ void main() {
       expect(
         tool.description,
         contains(
-          '- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed。',
+          '- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed、include_weekly、include_plan',
         ),
       );
       expect(

@@ -253,7 +253,7 @@ test('callback shape candidate preserves six-file closure, exact diagnostics byt
 test('N2b food patches change only the server candidate hash and reject source drift', () => {
  const {files,manifest}=constructCandidateSources(input);
  const pinned={
-  'i_remote_mcp/server.mjs':'36a82e4cd982d0fb9e259da9b284f9baf146e43d344144ee5f5af5faea85b275', // W1 watchout M1
+  'i_remote_mcp/server.mjs':'2fded8a6485f9308334a3d1efe856e929034699092f47db9c70f92d18dff045b', // W1 watchout M1
   'i_remote_mcp/oauth.mjs':'ac7106c4bdb4444ea384b1a2bcb99a5e9f676aa2665800046193e86355985245', // W1 watchout M1
   'i_remote_mcp/diagnostics.mjs':'1aab8df70a2f5e1c6fd9a6ed22b6d1ec90b9253d6c3d14f726cfa11825917064', // A1 app frontend
   'i_remote_mcp/mcp.mjs':'838810b234c1750ca92770aa61d6c6fadb70dfdf6d90f4a02a146f5d3be9f046', // + MCP 2025-11-25

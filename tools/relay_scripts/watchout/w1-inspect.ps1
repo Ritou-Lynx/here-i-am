@@ -15,7 +15,7 @@ function Test-Pinned([string]$file, [string]$expected) {
 }
 $mjs = Join-Path $PSScriptRoot 'w1-inspect.mjs'
 if (-not (Test-Pinned $mjs '4504f9d5c4157e7cb19026a6c47b5e05b5a3060dbf2e500b20c9d873f0648900')) { Write-Output '{"step":"launcher","ok":false,"detail":"mjs_hash_mismatch"}'; exit 1 }
-if (-not (Test-Pinned (Join-Path $PSScriptRoot 'w1-common.mjs') 'a0fc2802f00ebbc0645fc400e3be26aa38bcf5bd7c45e5bba50c872147293529')) { Write-Output '{"step":"launcher","ok":false,"detail":"common_hash_mismatch"}'; exit 1 }
+if (-not (Test-Pinned (Join-Path $PSScriptRoot 'w1-common.mjs') '6c46442f71ae78ff3966a2f516e1b86773060893d73befb4924eaa79a772f26c')) { Write-Output '{"step":"launcher","ok":false,"detail":"common_hash_mismatch"}'; exit 1 }
 $git = @(Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
 if ($git.Count -ne 1) { Write-Output '{"step":"launcher","ok":false,"detail":"git_not_found"}'; exit 1 }
 $running = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'HereIAm-iCoreSchema6-*' -and [string]$_.State -eq 'Running' })

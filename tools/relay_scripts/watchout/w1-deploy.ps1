@@ -1,5 +1,5 @@
 ﻿[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-# Watch-out M1 第 2 轮生产部署（mode=write）：用户点 👍 后运行，换新 Core 包 + MCP 候选 36a82e4c + 写 watchout/notes_diary 配置 + 更新 life-digest。
+# Watch-out M1 第 2 轮生产部署（mode=write）：用户点 👍 后运行，换新 Core 包 + MCP 候选 2fded8a6 + 写 watchout/notes_diary 配置 + 更新 life-digest。
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) { throw 'host_not_51' }
 $env:PSModulePath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
@@ -15,7 +15,7 @@ function Test-Pinned([string]$file, [string]$expected) {
 }
 $mjs = Join-Path $PSScriptRoot 'w1-deploy.mjs'
 if (-not (Test-Pinned $mjs 'f8b8b3e9ce7483bad769def5ba1ebedda5848e0d72abae5c6fe95ef8c5e15e01')) { Write-Output '{"step":"launcher","ok":false,"detail":"mjs_hash_mismatch"}'; exit 1 }
-if (-not (Test-Pinned (Join-Path $PSScriptRoot 'w1-common.mjs') 'a0fc2802f00ebbc0645fc400e3be26aa38bcf5bd7c45e5bba50c872147293529')) { Write-Output '{"step":"launcher","ok":false,"detail":"common_hash_mismatch"}'; exit 1 }
+if (-not (Test-Pinned (Join-Path $PSScriptRoot 'w1-common.mjs') '6c46442f71ae78ff3966a2f516e1b86773060893d73befb4924eaa79a772f26c')) { Write-Output '{"step":"launcher","ok":false,"detail":"common_hash_mismatch"}'; exit 1 }
 $git = @(Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
 if ($git.Count -ne 1) { Write-Output '{"step":"launcher","ok":false,"detail":"git_not_found"}'; exit 1 }
 $running = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'HereIAm-iCoreSchema6-*' -and [string]$_.State -eq 'Running' })

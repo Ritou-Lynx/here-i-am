@@ -18,6 +18,8 @@ const WATCHOUT_LIMITS = Object.freeze({
   lessonsBytes: 512 * 1024,
   stateBytes: 256 * 1024,
   callBriefBytes: 64 * 1024,
+  planBytes: 128 * 1024,
+  planChars: 16000,
   outlineItems: 200,
   subItems: 50,
   stages: 50,
@@ -62,17 +64,28 @@ const WATCHOUT_DEFAULT_ANCHOR_SPECS = Object.freeze({
   B: Object.freeze({fixed: '23:30'}),
 });
 
+export const WATCHOUT_COACH_GUIDE = Object.freeze({
+  mode: 'full_duplex_voice_coach',
+  rules: Object.freeze([
+    '一步一报，绝不背菜单：每次只带 1 个动作（分左右侧的动作先带单侧），用两三句自然口语说清动作名、次数或秒数、1 个核心发力点与 1 个禁忌注意，严禁一口气念完整套清单。',
+    '计数动作停下等反馈：按次数的动作说完要领立即停下等待用户做完说“好了/下一个”；若用户中途问动作细节、反馈酸痛（>3/10）或觉得难，立刻按 plan_markdown 解答或换为小幅度/等长退阶动作，绝不硬推。',
+    '读秒动作同轮慢速陪数：按秒数的拉伸/支撑/呼吸动作（如 5 秒停顿、20-30 秒拉伸或支撑、4 秒吸 6 秒呼呼吸），不要说完“开始”就沉默结束当前回复（语音安静时无后台秒表自动唤醒），而是在同一轮回复里用很慢、平稳的语速前半程轻声提示姿态要点，后半程慢速倒数至结束，再停下等用户确认换边或下一组。',
+    '练完自动打卡与记指标：整套模块完成后，主动调 watchout_item(action="done") 为对应大纲节点打卡；若大纲含训练计数指标则调 watchout_item(action="log_metric", delta=1)，并顺口询问刚才痛感评分（晨间顺带问晨僵分钟数）一并记录。',
+  ]),
+});
+
 export const WATCHOUT_TOOLS = Object.freeze([
   {
     name: 'watchout_today',
     requiredScope: 'i.read',
-    description: '读取随身林埃（Watch-out）今日主线状态：动态时间锚点（W 起床 / N 午间 / B 睡前）、按星期过滤后的一日大纲各项当前到点状态（upcoming/due/overdue/snoozed/done/skipped，04:00 日界，跨零点按同一日记日比较）、进阶项目当前档位、今日已记录指标与连续超阈值预警（周日或 include_weekly=true 时附带 7 日指标统计）、今日临时待跟进与随口事项、当前打扰模式（normal/quiet/sleep），以及匹配当前前端的一次性通话目的简报。',
+    description: '读取随身林埃（Watch-out）今日主线状态：动态时间锚点（W 起床 / N 午间 / B 睡前）、按星期过滤后的一日大纲各项当前到点状态（upcoming/due/overdue/snoozed/done/skipped，04:00 日界，跨零点按同一日记日比较）、进阶项目当前档位、今日已记录指标与连续超阈值预警（周日或 include_weekly=true 时附带 7 日指标统计）、今日临时待跟进与随口事项、当前打扰模式（normal/quiet/sleep），以及匹配当前前端的一次性通话目的简报。当用户说“带我做早间热身/晚间核心/力量训练/睡前拉伸”等语音跟练请求，或询问某个训练动作具体做法、退阶变式与禁忌时，传 include_plan=true 一并读取私有康复/训练计划全文（plan_markdown）与全双工语音教练带练规范（coach_guide）。',
     inputSchema: {
       type: 'object',
       properties: {
         date: {type: 'string', description: 'YYYY-MM-DD（04:00 分天），默认今天。'},
         include_completed: {type: 'boolean', description: '是否包含已完成/已跳过的事项，默认 true。'},
         include_weekly: {type: 'boolean', description: '是否附带过去 7 天（含目标日）指标统计，周日默认自动开启。'},
+        include_plan: {type: 'boolean', description: '语音带练/跟练早晚热身、核心、力量、睡前拉伸或询问具体动作做法与禁忌时设为 true，返回私有训练计划全文 plan_markdown 与一步一报带练规范 coach_guide。'},
       },
       additionalProperties: false,
     },
@@ -1229,6 +1242,18 @@ function woValidatePackages(value) {
   return out;
 }
 
+function woLoadPlan(root, includeContent) {
+  const file = woEntry(root, ['plan.md'], 'file');
+  if (!file) return {available: false, markdown: null};
+  if (!includeContent) return {available: true, markdown: null};
+  const raw = woReadText(root, ['plan.md'], WATCHOUT_LIMITS.planBytes);
+  if (raw === null) return {available: false, markdown: null};
+  return {
+    available: true,
+    markdown: woCapBlock(raw.replace(/\r\n/g, '\n').trim(), WATCHOUT_LIMITS.planChars),
+  };
+}
+
 export function createWatchoutTools({stateDir, now = () => Date.now(), mapError = error => error}) {
   const config = loadWatchoutConfig(stateDir);
   if (!config) return null;
@@ -1249,18 +1274,21 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
   };
 
   function watchoutToday(rawInput = {}, frontend = null) {
-    const input = stripUnusedEmpty(rawInput, ['date', 'include_completed', 'include_weekly']);
-    checkArgs(input, ['date', 'include_completed', 'include_weekly']);
+    const input = stripUnusedEmpty(rawInput, ['date', 'include_completed', 'include_weekly', 'include_plan']);
+    checkArgs(input, ['date', 'include_completed', 'include_weekly', 'include_plan']);
     const t = now();
     const today = watchoutDayOf(t);
     if (input.date !== undefined && !watchoutValidDate(input.date)) woFail('invalid_watchout_date');
     if (input.include_completed !== undefined && typeof input.include_completed !== 'boolean') woFail('invalid_request');
     if (input.include_weekly !== undefined && typeof input.include_weekly !== 'boolean') woFail('invalid_request');
+    if (input.include_plan !== undefined && typeof input.include_plan !== 'boolean') woFail('invalid_request');
     const date = input.date ?? today;
     const weekday = woWeekdayOf(date);
     const includeCompleted = input.include_completed ?? true;
     const includeWeekly = input.include_weekly ?? (weekday === 'sun');
+    const includePlan = input.include_plan ?? false;
     const outline = woLoadOutline(root);
+    const plan = woLoadPlan(root, includePlan);
     const state = woLoadState(root);
     const day = woLoadDay(root, date);
     const mode = woProjectMode(day.mode, t);
@@ -1302,6 +1330,11 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       items: tempItems,
       counts,
       call_brief: callBrief,
+      plan_available: plan.available,
+      ...(plan.available && !includePlan
+        ? {coach_hint: '用户若请求语音带练/跟练或询问具体动作做法、退阶与禁忌，请传 include_plan=true 获取完整训练计划全文与一步一报带练规范。'}
+        : {}),
+      ...(includePlan ? {plan_markdown: plan.markdown, coach_guide: WATCHOUT_COACH_GUIDE} : {}),
     };
   }
 

@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {
+  WATCHOUT_COACH_GUIDE,
   WATCHOUT_TOOLS,
   WatchoutInputError,
   createWatchoutTools,
@@ -801,6 +802,26 @@ test('WATCHOUT_TOOLS schemas use single-string JSON Schema types and handlers to
     purpose: '',
   });
   assert.equal(lessons.lessons.length, 1);
+
+  // Verify include_plan: graceful null when plan.md absent, full markdown + coach_guide when plan.md present, symlink refused
+  const withoutPlan = await handlers.watchout_today({include_plan: true});
+  assert.equal(withoutPlan.plan_available, false);
+  assert.equal(withoutPlan.plan_markdown, null);
+  assert.deepEqual(withoutPlan.coach_guide, WATCHOUT_COACH_GUIDE);
+
+  const syntheticPlan = '# 每日基础活动度与核心训练计划\n\n## 早间热身\n1. 肩颈轻柔环绕 x8（慢速不耸肩）\n2. 侧平板支撑 20 秒/侧\n';
+  writeFileSync(join(env.watchoutDir, 'plan.md'), '\uFEFF' + syntheticPlan, 'utf8');
+
+  const summaryOnly = await handlers.watchout_today({include_plan: null});
+  assert.equal(summaryOnly.plan_available, true);
+  assert.equal(summaryOnly.plan_markdown, undefined);
+  assert.match(summaryOnly.coach_hint, /include_plan=true/);
+
+  const withPlan = await handlers.watchout_today({include_plan: true});
+  assert.equal(withPlan.plan_available, true);
+  assert.equal(withPlan.plan_markdown, syntheticPlan.trim());
+  assert.equal(withPlan.coach_guide.mode, 'full_duplex_voice_coach');
+  assert.equal(withPlan.coach_guide.rules.length, 4);
 });
 
 

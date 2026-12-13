@@ -14,7 +14,7 @@ export const ACCEPTED_OLD_SERVERS=['0a58eb1b','e03998c9','9db26003'];
 export const OLD_MCP='838810b2';
 export const CHANGED=['tools/i_core/personal_data_domains.mjs'];
 export const MCP_EXPECTED={
- 'i_remote_mcp/server.mjs':'36a82e4c',
+ 'i_remote_mcp/server.mjs':'2fded8a6',
  'i_remote_mcp/oauth.mjs':'ac7106c4',
  'i_remote_mcp/diagnostics.mjs':'1aab8df7',
  'i_remote_mcp/mcp.mjs':'838810b2',
