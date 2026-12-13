@@ -12,6 +12,7 @@ const iMcpReadTools = <String>{
   'heart_rate',
   'food_day',
   'expense_day',
+  'watchout_today',
 };
 
 const _notConnectedMessage = '还没连接 i MCP，请到设置里连接';
@@ -33,7 +34,8 @@ Tool buildIMcpQueryTool({IMcpQueryService? service}) {
 - study_today：今日学习；study_source：学习资料；study_progress：学习进度。
 - heart_rate：历史心率或睡眠数据。
 - food_day：某日饮食；参数 date。
-- expense_day：ChatGPT 中记录的某日账目；参数 date。
+- expense_day：记录在 i MCP 共同账本中的某日花销与合计；参数 date。
+- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed。
 
 查不到就如实说没有，不要编造。引用日记内容时说明来自哪一天。''',
     parameters: {

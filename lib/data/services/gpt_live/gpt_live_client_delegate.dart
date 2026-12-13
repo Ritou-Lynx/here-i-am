@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dart_agent_core/dart_agent_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:memex/agent/built_in_tools/coros_mcp_tool.dart';
+import 'package:memex/agent/built_in_tools/i_mcp_action_tool.dart';
 import 'package:memex/agent/built_in_tools/i_mcp_query_tool.dart';
 import 'package:memex/domain/models/agent_definitions.dart';
 import 'package:memex/domain/models/llm_config.dart';
@@ -58,6 +59,7 @@ class GptLiveClientDelegate {
 
   static List<Tool> _defaultTools() => [
         buildIMcpQueryTool(),
+        buildIMcpActionTool(),
         buildCorosMcpTool(),
       ];
 
@@ -306,19 +308,20 @@ class GptLiveClientDelegate {
     final dateStr = '${now.year}-${two(now.month)}-${two(now.day)}';
     final timeStr = '${two(now.hour)}:${two(now.minute)}';
     final weekday = cnWeekday(now.weekday);
-    return '''你是语音通话的手机端后台只读助手，查询结果会交给前台语音模型用自己的口吻转述给用户。
+    return '''你是语音通话的手机端后台个人数据与记录助手，执行结果会交给前台语音模型用自己的口吻转述给用户。
 
 当前本地时间：$dateStr $timeStr 周$weekday。
 
-可用只读工具：
-- `i_query`：查询用户已授权的 i MCP 只读数据，包括日记（notes_recent/notes_search/notes_read）、日摘要（life_digest）、学习（study_today/study_source/study_progress）、历史心率或睡眠（heart_rate）、某日饮食（food_day）、某日记账（expense_day）。
+可用工具：
+- `i_query`：查询用户已授权的 i MCP 只读数据，包括飞书日记（notes_recent/notes_search/notes_read）、今日大纲与注意事项（watchout_today）、日摘要（life_digest）、学习（study_today/study_source/study_progress）、历史心率（heart_rate）、某日饮食（food_day）、某日记账（expense_day）。
+- `i_action`：在用户明确表达记录、打卡、修改、撤回或删除意图时，执行受控写入——飞书日记追加、跨端撤回、删除指定段落或将整篇日记移入飞书回收站（notes_append；今日尚无日记会自动新建“YYYY 年 M 月 D 日”文档，次日补记昨日事件传 event_date，undo_last 可跨端撤回其他前端写入的记录，delete_content 删指定段落，delete_doc 删整篇日记）、一日大纲打卡/起床时间/指标/临时待跟进（watchout_item）、情境教训（watchout_lesson）、饮食记录与改删（food_log）、花销记账与改删（expense_log）、日摘要待办（life_todo）、长期档案（life_profile）。
 - `coros_query`：查询用户的高驰（COROS）手表健康与运动数据（睡眠、心率、HRV、压力、恢复度、训练负荷、运动记录等）。注意高驰睡眠按起床日期归属：昨晚的睡眠查今天（$dateStr），X 日晚上的睡眠查 X+1 日；若对应日期无数据，不要拿相邻日期替代。
 
 回复要求：
 - 用自然简洁的纯中文，先给结论，控制在 2 到 5 句，适合直接口语转述。
 - 不要使用 Markdown、项目符号、编号列表、代码块或链接。
 - 引用日记、饮食、记账或睡眠数据时说明具体日期或相对时间。
-- 如果工具未连接、查询失败或没有记录，如实说暂时查不到或没有相关记录，严禁编造任何数字、日期或事实。''';
+- 写入类请求必须真的调用 `i_action` 并等返回成功后再确认已记好；如果工具未连接、需要去设置页重新授权读写权限、调用失败或没有记录，如实说明原因，严禁假装已写入或编造任何数字、日期与事实。''';
   }
 
   @visibleForTesting

@@ -10,6 +10,7 @@ import {createICoreServer} from './i_core_server.mjs';
 import {
   EXPENSE_DOMAIN,
   EXPENSE_HOOK_VERSION,
+  EXPENSE_LEGACY_SCHEMA,
   EXPENSE_SCHEMA,
   FOOD_PHONE_PRINCIPAL_ID,
   FOOD_WRITER_PRINCIPAL_ID,
@@ -53,6 +54,8 @@ test('validateExpenseRecord accepts exact records and rejects drift', () => {
   const id = randomUUID();
   assert.equal(validateExpenseRecord({id, data: expense()}), true);
   assert.equal(validateExpenseRecord({id, data: expense({ai_amount_cny: 32.5})}), true);
+  assert.equal(validateExpenseRecord({id, data: expense({source_frontend: 'sesame'})}), true);
+  assert.equal(validateExpenseRecord({id, data: expense({source_frontend: 'here_i_am_app'})}), true);
   for (const data of [
     expense({amount_cny: 0}),
     expense({amount_cny: 1.234}),
@@ -62,7 +65,7 @@ test('validateExpenseRecord accepts exact records and rejects drift', () => {
     expense({item: '   '}),
     expense({item: 'x'.repeat(201)}),
     expense({category: 'luxury'}),
-    expense({source_frontend: 'sesame'}),
+    expense({source_frontend: 'unknown_frontend'}),
     expense({local_date: '2026-02-30'}),
     expense({spent_at: '2026-10-25'}),
     expense({voided: 'no'}),
@@ -203,4 +206,49 @@ test('HTTP: one writer token and one claimed phone token cover food and ledger',
   assert.equal(snapshot.status, 200, JSON.stringify(snapshot.body));
   assert.equal((await send(`${base}/ops`, issued.phone, expenseOperation(nodeId))).status, 403);
   assert.equal((await send('/v1/core/domains/food_entries/ops', issued.writer, foodOperation(core))).status, 201);
+});
+
+test('provisionExpenseDomain upgrades live 4-frontend legacy schema to 6 frontends in place while preserving runtime watermarks and records', t => {
+  const {domains} = memory(t);
+  const issued = provisionFoodDomain(domains).issued;
+  domains.registerDomain(EXPENSE_DOMAIN, structuredClone(EXPENSE_LEGACY_SCHEMA), {
+    mode: 'authoritative',
+    requiredHooksVersion: EXPENSE_HOOK_VERSION,
+  });
+  for (const [role, cfg] of Object.entries(ledgerPrincipalConfigs())) {
+    domains.db.prepare('UPDATE domain_principals SET config_json=? WHERE principal_id=?')
+      .run(JSON.stringify(cfg), cfg.principal_id);
+  }
+  const writer = domains.authenticate(issued.writer);
+  const phone = domains.authenticate(issued.phone);
+  // Pre-upgrade: claude_web succeeds, sesame rejected by 4-frontend schema, snapshot populates runtime watermarks
+  const oldEntry = domains.submit(writer, EXPENSE_DOMAIN, expenseOperation(domains.nodeId, 'create', {
+    data: expense({source_frontend: 'claude_web'}),
+  }));
+  assert.equal(oldEntry.status, 201);
+  const preSesame = domains.submit(writer, EXPENSE_DOMAIN, expenseOperation(domains.nodeId, 'create', {
+    data: expense({source_frontend: 'sesame'}),
+  }));
+  assert.equal(preSesame.status, 400);
+  assert.equal(domains.snapshot(phone, EXPENSE_DOMAIN, {core_instance_id: domains.nodeId}).status, 200);
+  const runtimeBefore = structuredClone(domains.domain(EXPENSE_DOMAIN).runtime);
+  assert.ok(Object.keys(runtimeBefore.issued).length > 0 || Object.keys(runtimeBefore.completed_snapshots ?? {}).length > 0);
+
+  // Upgrade via provisionExpenseDomain (as run by enableExpenseLedger on Core boot)
+  assert.deepEqual(provisionExpenseDomain(domains), {status: 'provisioned', registered: false, upgraded: []});
+  const upgraded = domains.domain(EXPENSE_DOMAIN);
+  assert.deepEqual(upgraded.schema, EXPENSE_SCHEMA);
+  assert.equal(upgraded.requiredHooksVersion, EXPENSE_HOOK_VERSION);
+  assert.deepEqual(upgraded.runtime, runtimeBefore);
+
+  // Post-upgrade: sesame and here_i_am_app both create & read cleanly alongside pre-existing record!
+  for (const fe of ['sesame', 'here_i_am_app']) {
+    const created = domains.submit(writer, EXPENSE_DOMAIN, expenseOperation(domains.nodeId, 'create', {
+      data: expense({source_frontend: fe}),
+    }));
+    assert.equal(created.status, 201, JSON.stringify(created));
+  }
+  const snapAfter = domains.snapshot(phone, EXPENSE_DOMAIN, {core_instance_id: domains.nodeId});
+  assert.equal(snapAfter.status, 200);
+  assert.equal(snapAfter.body.records.length, 3);
 });

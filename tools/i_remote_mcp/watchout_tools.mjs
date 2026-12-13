@@ -1,0 +1,1925 @@
+// Watch-out M1 domain tools: private daily outline status, temporary follow-ups/todos, situational lessons,
+// one-time frontend-scoped call briefs, and compact hot-injection blocks for i_context and i_chat_turn.
+// Self-contained (node: imports only) so the legacy candidate builder can inline this file verbatim.
+import * as woFs from 'node:fs';
+import * as woPath from 'node:path';
+import * as woCrypto from 'node:crypto';
+
+export class WatchoutInputError extends Error {}
+const woFail = code => { throw new WatchoutInputError(code); };
+const woObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const WATCHOUT_OFFSET_MS = 8 * 3600 * 1000; // Asia/Shanghai (+08:00, no DST).
+const WATCHOUT_DAY_START_HOUR = 4; // 04:00 local day boundary.
+const WATCHOUT_DAY_START_MIN = WATCHOUT_DAY_START_HOUR * 60;
+const WATCHOUT_END = String.fromCharCode(36);
+const WATCHOUT_LIMITS = Object.freeze({
+  outlineBytes: 512 * 1024,
+  dayBytes: 1024 * 1024,
+  lessonsBytes: 512 * 1024,
+  stateBytes: 256 * 1024,
+  callBriefBytes: 64 * 1024,
+  outlineItems: 200,
+  subItems: 50,
+  stages: 50,
+  redFlags: 100,
+  dayItems: 200,
+  dayMetrics: 100,
+  lessons: 200,
+  dayHistory: 30,
+  lessonsHistory: 20,
+  stateHistory: 20,
+  appPackages: 10,
+  checklistIds: 20,
+  contextChars: 360,
+  nudgeChars: 140,
+});
+export const WATCHOUT_TIERS = Object.freeze(['A', 'B', 'C']);
+export const WATCHOUT_CATEGORIES = Object.freeze(['health', 'meal', 'routine', 'sleep', 'training', 'exercise', 'review', 'work', 'other']);
+export const WATCHOUT_ABSENCE_CHECKS = Object.freeze(['food_lunch', 'food_dinner', 'food_breakfast']);
+export const WATCHOUT_MODES = Object.freeze(['normal', 'quiet', 'sleep']);
+export const WATCHOUT_ITEM_KINDS = Object.freeze(['followup', 'todo']);
+export const WATCHOUT_TARGET_FRONTENDS = Object.freeze(['sesame', 'chatgpt_web', 'claude_web', 'antigravity', 'here_i_am_app', 'any']);
+export const WATCHOUT_ITEM_ACTIONS = Object.freeze(['done', 'reopen', 'snooze', 'skip', 'add', 'update', 'delete', 'undo_last', 'set_mode', 'wake', 'log_metric', 'set_stage']);
+export const WATCHOUT_LESSON_ACTIONS = Object.freeze(['list', 'add', 'update', 'delete', 'undo_last', 'set_call_brief', 'clear_call_brief']);
+export const WATCHOUT_WEEKDAYS = Object.freeze(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']);
+export const WATCHOUT_STAGE_DIRECTIONS = Object.freeze(['advance', 'regress']);
+
+const WATCHOUT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const WATCHOUT_ANCHOR_RE = /^[A-Z][A-Z0-9_]{0,15}$/;
+const WATCHOUT_LESSON_ID_RE = /^ls_[A-Za-z0-9_-]{4,40}$/;
+const WATCHOUT_PKG_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const WATCHOUT_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const WATCHOUT_REL_TIME_RE = /^([A-Z][A-Z0-9_]{0,15})(?:\s*([+-])\s*(0|(?:\d+h(?:\d+m)?)|(?:\d+m)))?$/;
+const WATCHOUT_DAY_TOKEN_SET = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'weekday', 'weekend', 'daily', 'all']);
+const WATCHOUT_OUTLINE_SCHEMAS = Object.freeze(['watchout.daily_outline.v1', 'watchout.daily_outline.v0']);
+const WATCHOUT_SCHEDULED_KINDS = Object.freeze(['checklist', 'timed', 'routine']);
+const WATCHOUT_RULE_KINDS = Object.freeze(['timer', 'context_lesson', 'rule']);
+const WATCHOUT_MAX_LEVEL_TO_TIER = Object.freeze({call: 'A', voice: 'B', text: 'C', silent: 'C', none: 'C'});
+const WATCHOUT_TIER_RANK = Object.freeze({A: 0, B: 1, C: 2});
+const WATCHOUT_DEFAULT_ANCHOR_SPECS = Object.freeze({
+  W: Object.freeze({fallback: Object.freeze({weekday: '08:00', weekend: '09:30'})}),
+  N: Object.freeze({weekday: '12:00', weekend: 'W+4h'}),
+  B: Object.freeze({fixed: '23:30'}),
+});
+
+export const WATCHOUT_TOOLS = Object.freeze([
+  {
+    name: 'watchout_today',
+    requiredScope: 'i.read',
+    description: '读取随身林埃（Watch-out）今日主线状态：动态时间锚点（W 起床 / N 午间 / B 睡前）、按星期过滤后的一日大纲各项当前到点状态（upcoming/due/overdue/snoozed/done/skipped，04:00 日界，跨零点按同一日记日比较）、进阶项目当前档位、今日已记录指标与连续超阈值预警（周日或 include_weekly=true 时附带 7 日指标统计）、今日临时待跟进与随口事项、当前打扰模式（normal/quiet/sleep），以及匹配当前前端的一次性通话目的简报。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: {type: 'string', description: 'YYYY-MM-DD（04:00 分天），默认今天。'},
+        include_completed: {type: 'boolean', description: '是否包含已完成/已跳过的事项，默认 true。'},
+        include_weekly: {type: 'boolean', description: '是否附带过去 7 天（含目标日）指标统计，周日默认自动开启。'},
+      },
+      additionalProperties: false,
+    },
+    annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
+  },
+  {
+    name: 'watchout_item',
+    requiredScope: 'i.write',
+    description: '操作今日注意事项、起床锚点、每日追踪指标、训练进阶档位、临时待跟进与打扰模式：done（打卡完成）、reopen（重开）、snooze（推迟 5..720 分钟，默认 20）、skip（今日跳过/放弃）、wake（记录今日起床时间并立即重算 W/N 动态锚点）、log_metric（记录或按 delta 累加今日指标数值）、set_stage（按达标手动升降进阶项目档位）、add（新增临时跟进或随口待办，如“扫车出门→锁车”）、update/delete（修改或删除临时项）、set_mode（切换 normal/quiet/sleep 模式，可设持续分钟数）、undo_last（一键撤回上一条状态变更）。done/reopen/snooze/skip 可传 id，也可传 query 按标题子串唯一匹配。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {type: 'string', enum: [...WATCHOUT_ITEM_ACTIONS], description: '操作类型。'},
+        id: {type: 'string', maxLength: 64, description: '大纲项 id 或临时项 id（wo_ 开头）。'},
+        query: {type: 'string', maxLength: 160, description: '不传 id 时按标题子串唯一匹配（支持 done/reopen/snooze/skip/delete）。'},
+        title: {type: 'string', maxLength: 160, description: '临时事项标题，add 时必填，update 时可选。'},
+        kind: {type: 'string', enum: [...WATCHOUT_ITEM_KINDS], description: '临时项类型：followup（默认，待跟进）或 todo。'},
+        tier: {type: 'string', enum: [...WATCHOUT_TIERS], description: '重要度档位：A / B（默认）/ C。'},
+        minutes: {type: 'integer', minimum: 5, maximum: 1440, description: 'snooze 推迟分钟数（5..720，默认 20）或 set_mode 持续分钟数（5..1440）。'},
+        due_in_minutes: {type: 'integer', minimum: 1, maximum: 1440, description: '多少分钟后到期（1..1440），与 due_at 二选一。'},
+        due_at: {type: 'string', description: '到期 ISO 时间；update 传空字符串可清除。'},
+        trigger_event: {type: 'string', maxLength: 120, description: '触发事件描述（如“到公司”）；update 传空字符串可清除。'},
+        note: {type: 'string', maxLength: 300, description: '备注（≤300 字）。'},
+        mode: {type: 'string', enum: [...WATCHOUT_MODES], description: 'set_mode 目标模式：normal / quiet / sleep。'},
+        time: {type: 'string', description: 'wake 起床时间（HH:MM），不传默认当前本地时间。'},
+        metric: {type: 'string', maxLength: 64, description: 'log_metric 指标键名（如 warmup_minutes、stretch_count）。'},
+        value: {type: 'number', description: 'log_metric 直接设定的今日指标值（与 delta 二选一）。'},
+        delta: {type: 'number', description: 'log_metric 在今日当前值基础上累加的增量（如每次拉伸后传 1，与 value 二选一）。'},
+        stage_key: {type: 'string', maxLength: 64, description: 'set_stage 进阶项目键名（如 strength、core）。'},
+        stage_index: {type: 'integer', minimum: 0, maximum: 49, description: 'set_stage 0-based 目标阶段序号（与 direction 二选一）。'},
+        direction: {type: 'string', enum: [...WATCHOUT_STAGE_DIRECTIONS], description: 'set_stage 升降方向：advance（前进一档）或 regress（退回上一档）。'},
+        date: {type: 'string', description: '目标日记日（04:00 分天），默认今天。'},
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
+  },
+  {
+    name: 'watchout_lesson',
+    requiredScope: 'i.write',
+    description: '管理情境教训（如“逛淘宝/下单→核对现住址”，支持绑定可选 Android 包名白名单与冷却分钟数，支持 list/add/update/delete/undo_last）以及设置或清除带 target_frontend 与 TTL 的一次性通话目的简报（set_call_brief / clear_call_brief）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {type: 'string', enum: [...WATCHOUT_LESSON_ACTIONS], description: '操作类型，默认 list。'},
+        id: {type: 'string', maxLength: 44, description: '教训 id（ls_ 开头），update/delete 时必填。'},
+        trigger: {type: 'string', maxLength: 120, description: '触发情境（1..120 字），add 时必填。'},
+        advice: {type: 'string', maxLength: 240, description: '提醒建议（1..240 字），add 时必填。'},
+        app_packages: {type: 'array', maxItems: 10, items: {type: 'string', maxLength: 128}, description: '可选绑定的 Android 应用包名列表（最多 10 个）。'},
+        cooldown_minutes: {type: 'integer', minimum: 0, maximum: 10080, description: '冷却分钟数（0..10080，默认 720）。'},
+        enabled: {type: 'boolean', description: '是否启用，默认 true。'},
+        include_disabled: {type: 'boolean', description: 'list 时是否包含已禁用教训，默认 true。'},
+        target_frontend: {type: 'string', enum: [...WATCHOUT_TARGET_FRONTENDS], description: 'set_call_brief 目标前端（默认 any）。'},
+        purpose: {type: 'string', maxLength: 400, description: 'set_call_brief 通话目的（1..400 字）。'},
+        checklist_ids: {type: 'array', maxItems: 20, items: {type: 'string', maxLength: 64}, description: 'set_call_brief 关联事项 id 列表。'},
+        opening_hint: {type: 'string', maxLength: 240, description: 'set_call_brief 可选开场白提示。'},
+        ttl_minutes: {type: 'integer', minimum: 1, maximum: 30, description: 'set_call_brief 有效分钟数（1..30，默认 5）。'},
+      },
+      additionalProperties: false,
+    },
+    annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
+  },
+]);
+export const WATCHOUT_TOOL_NAMES = Object.freeze(WATCHOUT_TOOLS.map(tool => tool.name));
+
+export function loadWatchoutConfig(stateDir) {
+  let text;
+  try { text = woFs.readFileSync(woPath.resolve(stateDir, 'watchout.json'), 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw new Error('watchout_config_invalid'); }
+  try {
+    const value = JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (!woObject(value) || Object.keys(value).length !== 2 || value.format !== 'watchout-v1'
+      || typeof value.watchout_dir !== 'string' || !woPath.isAbsolute(value.watchout_dir)
+      || woPath.resolve(value.watchout_dir) !== value.watchout_dir || value.watchout_dir.includes('\0')) throw new Error();
+    return {format: value.format, watchout_dir: value.watchout_dir};
+  } catch { throw new Error('watchout_config_invalid'); }
+}
+
+// ---------- time (+08:00 fixed, 04:00 day boundary, cross-midnight logical minutes) ----------
+const woPad = value => String(value).padStart(2, '0');
+function woLocal(ms) {
+  const d = new Date(ms + WATCHOUT_OFFSET_MS);
+  return {
+    date: `${d.getUTCFullYear()}-${woPad(d.getUTCMonth() + 1)}-${woPad(d.getUTCDate())}`,
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+    time: `${woPad(d.getUTCHours())}:${woPad(d.getUTCMinutes())}`,
+  };
+}
+const woIsoLocal = ms => new Date(ms + WATCHOUT_OFFSET_MS).toISOString().slice(0, 19) + '+08:00';
+export const watchoutValidDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+  && Number.isFinite(Date.parse(value + 'T00:00:00Z')) && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+export const watchoutDayOf = ms => woLocal(ms - WATCHOUT_DAY_START_HOUR * 3600 * 1000).date;
+const woValidTime = value => typeof value === 'string' && WATCHOUT_TIME_RE.test(value);
+const woWeekdayOf = dateStr => WATCHOUT_WEEKDAYS[new Date(dateStr + 'T00:00:00Z').getUTCDay()];
+const woIsWeekend = weekday => weekday === 'sat' || weekday === 'sun';
+const woAddDays = (dateStr, deltaDays) => new Date(Date.parse(dateStr + 'T00:00:00Z') + deltaDays * 86400000).toISOString().slice(0, 10);
+const woRoundMetric = num => Math.round(num * 10000) / 10000;
+function woLogicalMinutes(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  const raw = h * 60 + m;
+  return raw < WATCHOUT_DAY_START_MIN ? raw + 1440 : raw;
+}
+function woAddMinutesToTime(hhmm, offsetMinutes) {
+  const [h, m] = hhmm.split(':').map(Number);
+  const total = (((h * 60 + m + offsetMinutes) % 1440) + 1440) % 1440;
+  return `${woPad(Math.floor(total / 60))}:${woPad(total % 60)}`;
+}
+function woParseTimeExpr(rawExpr) {
+  if (typeof rawExpr !== 'string') return null;
+  const expr = rawExpr.trim();
+  if (woValidTime(expr)) return {kind: 'fixed', hhmm: expr, expr};
+  const m = expr.match(WATCHOUT_REL_TIME_RE);
+  if (!m) return null;
+  const anchor = m[1];
+  let minutes = 0;
+  if (m[3] && m[3] !== '0') {
+    const hm = m[3].match(/^(?:(\d+)h)?(?:(\d+)m)?$/);
+    if (!hm || (!hm[1] && !hm[2])) return null;
+    minutes = Number(hm[1] ?? 0) * 60 + Number(hm[2] ?? 0);
+  }
+  if (minutes > 1440) return null;
+  if (m[2] === '-') minutes = -minutes;
+  return {kind: 'relative', anchor, offset_minutes: minutes, expr};
+}
+function woNormalizeDays(rawDays) {
+  if (rawDays === undefined || rawDays === null) return null;
+  const list = Array.isArray(rawDays)
+    ? rawDays
+    : (typeof rawDays === 'string' ? rawDays.split(/[,/\s|+]+/).filter(Boolean) : null);
+  if (!list || list.length === 0 || list.length > 14) woFail('watchout_outline_invalid');
+  const out = [];
+  for (const item of list) {
+    if (typeof item !== 'string') woFail('watchout_outline_invalid');
+    const tok = item.trim().toLowerCase();
+    if (!WATCHOUT_DAY_TOKEN_SET.has(tok)) woFail('watchout_outline_invalid');
+    if (!out.includes(tok)) out.push(tok);
+  }
+  return out;
+}
+function woMatchesWeekday(days, weekday) {
+  if (!days || days.length === 0) return true;
+  if (days.includes('daily') || days.includes('all') || days.includes(weekday)) return true;
+  return woIsWeekend(weekday) ? days.includes('weekend') : days.includes('weekday');
+}
+function woSplitDayAndTimeExpr(rawTime) {
+  if (rawTime === undefined || rawTime === null) return {inlineDays: null, parsedTime: null};
+  if (typeof rawTime !== 'string') woFail('watchout_outline_invalid');
+  const trimmed = rawTime.trim();
+  const direct = woParseTimeExpr(trimmed);
+  if (direct) return {inlineDays: null, parsedTime: direct};
+  const sp = trimmed.search(/\s+/);
+  if (sp <= 0) woFail('watchout_outline_invalid');
+  const inlineDays = woNormalizeDays(trimmed.slice(0, sp));
+  const parsedTime = woParseTimeExpr(trimmed.slice(sp).trim());
+  if (!parsedTime) woFail('watchout_outline_invalid');
+  return {inlineDays, parsedTime};
+}
+function woValidIso(value) {
+  if (typeof value !== 'string' || !watchoutValidDate(value.slice(0, 10))) return false;
+  const m = value.match(/^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-](\d{2}):(\d{2}))$/);
+  return Boolean(m) && Number(m[1]) < 24 && Number(m[2]) < 60 && Number(m[3]) < 60
+    && (m[4] === 'Z' || (Number(m[5]) <= 14 && Number(m[6]) < 60 && (Number(m[5]) !== 14 || Number(m[6]) === 0)))
+    && Number.isFinite(Date.parse(value));
+}
+const woClip = (text, max) => {
+  const chars = [...String(text ?? '').replace(/\s+/g, ' ').trim()];
+  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('');
+};
+const woCapBlock = (text, max) => {
+  const chars = [...String(text ?? '')];
+  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('');
+};
+function woCleanText(value, min, max, errorCode) {
+  if (typeof value !== 'string' || value.includes('\0')) woFail(errorCode);
+  const text = value.replace(/\s+/g, ' ').trim();
+  const len = [...text].length;
+  if (len < min || len > max) woFail(errorCode);
+  return text;
+}
+function woOptionalText(value, max, errorCode) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.includes('\0')) woFail(errorCode);
+  const text = value.replace(/\s+/g, ' ').trim();
+  if ([...text].length > max) woFail(errorCode);
+  return text || null;
+}
+
+// ---------- filesystem: strict symlink/junction interception + atomic write ----------
+const woSamePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+function woCheckSegment(part) {
+  if (typeof part !== 'string' || !part || part === '.' || part === '..' || /[/\\\0]/.test(part)) {
+    woFail('watchout_path_forbidden');
+  }
+}
+function woVerifyRoot(root) {
+  let stat, realRoot;
+  try { stat = woFs.lstatSync(root); } catch { woFail('watchout_unavailable'); }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) woFail('watchout_path_forbidden');
+  try { realRoot = woFs.realpathSync.native(root); } catch { woFail('watchout_unavailable'); }
+  return realRoot;
+}
+function woEntry(root, parts, kind, {missing = 'null'} = {}) {
+  const realRoot = woVerifyRoot(root);
+  let current = root, stat;
+  const walked = [];
+  for (const part of parts) {
+    woCheckSegment(part);
+    walked.push(part);
+    current = woPath.join(current, part);
+    try { stat = woFs.lstatSync(current); }
+    catch (error) {
+      if (error.code === 'ENOENT' && missing === 'null') return null;
+      woFail('watchout_unavailable');
+    }
+    if (stat.isSymbolicLink()) woFail('watchout_path_forbidden');
+    let resolved;
+    try { resolved = woFs.realpathSync.native(current); } catch { woFail('watchout_unavailable'); }
+    if (!woSamePath(resolved, woPath.join(realRoot, ...walked))) woFail('watchout_path_forbidden');
+  }
+  if (parts.length === 0) return root;
+  if (kind === 'dir' ? !stat.isDirectory() : !stat.isFile()) woFail('watchout_path_forbidden');
+  return current;
+}
+function woEnsureDir(root, dirParts) {
+  const realRoot = woVerifyRoot(root);
+  let current = root;
+  const walked = [];
+  for (const part of dirParts) {
+    woCheckSegment(part);
+    walked.push(part);
+    current = woPath.join(current, part);
+    let stat;
+    try { stat = woFs.lstatSync(current); }
+    catch (error) {
+      if (error.code !== 'ENOENT') woFail('watchout_unavailable');
+      try { woFs.mkdirSync(current, {mode: 0o700}); stat = woFs.lstatSync(current); }
+      catch { woFail('watchout_write_failed'); }
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) woFail('watchout_path_forbidden');
+    let resolved;
+    try { resolved = woFs.realpathSync.native(current); } catch { woFail('watchout_unavailable'); }
+    if (!woSamePath(resolved, woPath.join(realRoot, ...walked))) woFail('watchout_path_forbidden');
+  }
+  return current;
+}
+function woReadText(root, parts, limit) {
+  const file = woEntry(root, parts, 'file');
+  if (!file) return null;
+  let fd;
+  try {
+    fd = woFs.openSync(file, 'r');
+    const stat = woFs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > limit) woFail('watchout_file_invalid');
+    const bytes = woFs.readFileSync(fd);
+    if (bytes.length > limit) woFail('watchout_file_invalid');
+    return bytes.toString('utf8').replace(/^\uFEFF/, '');
+  } catch (error) {
+    if (error instanceof WatchoutInputError) throw error;
+    woFail('watchout_unavailable');
+  } finally {
+    if (fd !== undefined) woFs.closeSync(fd);
+  }
+}
+function woReadJson(root, parts, limit, format) {
+  const text = woReadText(root, parts, limit);
+  if (text === null) return null;
+  let value;
+  try { value = JSON.parse(text); } catch { woFail('watchout_file_invalid'); }
+  if (!woObject(value) || value.format !== format) woFail('watchout_file_invalid');
+  return value;
+}
+function woWriteAtomic(root, parts, text) {
+  if (!Array.isArray(parts) || parts.length === 0) woFail('watchout_path_forbidden');
+  const name = parts.at(-1);
+  woCheckSegment(name);
+  const dir = woEnsureDir(root, parts.slice(0, -1));
+  const target = woPath.join(dir, name);
+  try {
+    const existing = woFs.lstatSync(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) woFail('watchout_path_forbidden');
+  } catch (error) {
+    if (error instanceof WatchoutInputError) throw error;
+    if (error.code !== 'ENOENT') woFail('watchout_write_failed');
+  }
+  const tmp = woPath.join(dir, `.${name}.${woCrypto.randomBytes(6).toString('hex')}.tmp`);
+  try {
+    woFs.writeFileSync(tmp, text, {flag: 'wx', mode: 0o600});
+    woFs.renameSync(tmp, target);
+  } catch (error) {
+    try { woFs.rmSync(tmp, {force: true}); } catch { /* ignore cleanup failure */ }
+    if (error instanceof WatchoutInputError) throw error;
+    woFail('watchout_write_failed');
+  }
+}
+function woRemoveFile(root, parts) {
+  const file = woEntry(root, parts, 'file');
+  if (!file) return false;
+  try { woFs.unlinkSync(file); return true; }
+  catch { woFail('watchout_write_failed'); }
+}
+const woClone = value => JSON.parse(JSON.stringify(value));
+
+// ---------- data loaders & projections ----------
+function woParseAnchorEntry(key, rawSpec) {
+  if (!WATCHOUT_ANCHOR_RE.test(key)) woFail('watchout_outline_invalid');
+  const reqExpr = val => {
+    const parsed = woParseTimeExpr(val);
+    if (!parsed) woFail('watchout_outline_invalid');
+    return parsed;
+  };
+  if (typeof rawSpec === 'string') {
+    const expr = reqExpr(rawSpec);
+    return {kind: 'expr', expr};
+  }
+  if (!woObject(rawSpec)) woFail('watchout_outline_invalid');
+  if (rawSpec.fallback !== undefined) {
+    if (typeof rawSpec.fallback === 'string') return {kind: 'fallback_expr', expr: reqExpr(rawSpec.fallback)};
+    if (woObject(rawSpec.fallback) && (rawSpec.fallback.weekday !== undefined || rawSpec.fallback.weekend !== undefined)) {
+      return {
+        kind: 'fallback_schedule',
+        weekday: reqExpr(rawSpec.fallback.weekday ?? rawSpec.fallback.weekend),
+        weekend: reqExpr(rawSpec.fallback.weekend ?? rawSpec.fallback.weekday),
+      };
+    }
+    woFail('watchout_outline_invalid');
+  }
+  if (rawSpec.fixed !== undefined) return {kind: 'fixed_spec', expr: reqExpr(rawSpec.fixed)};
+  if (rawSpec.weekday !== undefined || rawSpec.weekend !== undefined) {
+    return {
+      kind: 'schedule',
+      weekday: reqExpr(rawSpec.weekday ?? rawSpec.weekend),
+      weekend: reqExpr(rawSpec.weekend ?? rawSpec.weekday),
+    };
+  }
+  if (rawSpec.time !== undefined || rawSpec.at !== undefined) {
+    return {kind: 'fixed_spec', expr: reqExpr(rawSpec.time ?? rawSpec.at)};
+  }
+  if (key === 'W') {
+    return {kind: 'fallback_schedule', weekday: reqExpr('08:00'), weekend: reqExpr('09:30')};
+  }
+  woFail('watchout_outline_invalid');
+}
+
+function woBuildDefaultAnchors() {
+  const out = {};
+  for (const [key, spec] of Object.entries(WATCHOUT_DEFAULT_ANCHOR_SPECS)) {
+    out[key] = woParseAnchorEntry(key, spec);
+  }
+  return out;
+}
+
+function woResolveAnchors(outline, day, date) {
+  const specs = {...woBuildDefaultAnchors(), ...(outline?.anchors ?? {})};
+  const weekday = woWeekdayOf(date);
+  const weekend = woIsWeekend(weekday);
+  const resolved = {};
+  const visiting = new Set();
+  const evalExpr = parsed => {
+    if (parsed.kind === 'fixed') return parsed.hhmm;
+    const base = resolveOne(parsed.anchor);
+    return woAddMinutesToTime(base.time, parsed.offset_minutes);
+  };
+  const resolveOne = key => {
+    if (Object.hasOwn(resolved, key)) return resolved[key];
+    if (!Object.hasOwn(specs, key) || visiting.has(key)) woFail('watchout_outline_invalid');
+    visiting.add(key);
+    let entry;
+    if (key === 'W' && day?.wake_at && woValidTime(day.wake_at)) {
+      entry = {time: day.wake_at, source: 'wake'};
+    } else {
+      const spec = specs[key];
+      if (spec.kind === 'fallback_expr') entry = {time: evalExpr(spec.expr), source: 'fallback'};
+      else if (spec.kind === 'fallback_schedule') entry = {time: evalExpr(weekend ? spec.weekend : spec.weekday), source: 'fallback'};
+      else if (spec.kind === 'fixed_spec') entry = {time: evalExpr(spec.expr), source: 'fixed'};
+      else if (spec.kind === 'schedule') entry = {time: evalExpr(weekend ? spec.weekend : spec.weekday), source: 'schedule'};
+      else entry = {time: evalExpr(spec.expr), source: key === 'W' ? 'fallback' : (spec.expr.kind === 'fixed' ? 'fixed' : 'relative')};
+    }
+    visiting.delete(key);
+    resolved[key] = entry;
+    return entry;
+  };
+  for (const key of Object.keys(specs)) resolveOne(key);
+  return resolved;
+}
+
+function woEvalTimeExpr(parsed, anchors) {
+  if (!parsed) return null;
+  if (parsed.kind === 'fixed') return parsed.hhmm;
+  const base = anchors[parsed.anchor];
+  if (!base) woFail('watchout_outline_invalid');
+  return woAddMinutesToTime(base.time, parsed.offset_minutes);
+}
+
+function woParseSubItems(rawSub) {
+  if (rawSub === undefined || rawSub === null) return [];
+  if (!Array.isArray(rawSub) || rawSub.length > WATCHOUT_LIMITS.subItems) woFail('watchout_outline_invalid');
+  return rawSub.map(el => {
+    if (typeof el === 'string') return woCleanText(el, 1, 240, 'watchout_outline_invalid');
+    if (woObject(el)) {
+      const head = woCleanText(el.title ?? el.name ?? el.label, 1, 160, 'watchout_outline_invalid');
+      const tail = woOptionalText(el.detail ?? el.notes ?? el.note ?? null, 160, 'watchout_outline_invalid');
+      return tail ? `${head}（${tail}）` : head;
+    }
+    woFail('watchout_outline_invalid');
+  });
+}
+
+function woParseProgressions(rawProgressions, rawLegacyQuad) {
+  const merged = {};
+  if (rawProgressions !== undefined && rawProgressions !== null) {
+    if (!woObject(rawProgressions)) woFail('watchout_outline_invalid');
+    Object.assign(merged, rawProgressions);
+  }
+  if (rawLegacyQuad !== undefined && rawLegacyQuad !== null && merged.quad === undefined) {
+    if (Array.isArray(rawLegacyQuad)) merged.quad = {title: 'quad', stages: rawLegacyQuad};
+    else if (woObject(rawLegacyQuad)) merged.quad = rawLegacyQuad;
+    else woFail('watchout_outline_invalid');
+  }
+  const out = {};
+  for (const [key, spec] of Object.entries(merged)) {
+    if (!WATCHOUT_ID_RE.test(key) || !woObject(spec)) woFail('watchout_outline_invalid');
+    const title = spec.title !== undefined ? woCleanText(spec.title, 1, 160, 'watchout_outline_invalid') : key;
+    if (!Array.isArray(spec.stages) || spec.stages.length === 0 || spec.stages.length > WATCHOUT_LIMITS.stages) {
+      woFail('watchout_outline_invalid');
+    }
+    const stages = spec.stages.map(st => {
+      if (typeof st === 'string') return {name: woCleanText(st, 1, 240, 'watchout_outline_invalid'), detail: null};
+      if (woObject(st)) {
+        const directDetail = woOptionalText(st.detail ?? st.description ?? st.notes ?? st.prescription ?? null, 400, 'watchout_outline_invalid') ?? null;
+        const listDetail = directDetail === null && Array.isArray(st.items)
+          ? (woClip(woParseSubItems(st.items).join('；'), 400) || null)
+          : null;
+        return {
+          name: woCleanText(st.name ?? st.title ?? st.label, 1, 160, 'watchout_outline_invalid'),
+          detail: directDetail ?? listDetail,
+        };
+      }
+      woFail('watchout_outline_invalid');
+    });
+    const rawDefault = spec.default_index ?? spec.initial_index ?? 0;
+    if (!Number.isSafeInteger(rawDefault) || rawDefault < 0 || rawDefault >= stages.length) woFail('watchout_outline_invalid');
+    out[key] = {
+      key,
+      title,
+      stages,
+      default_index: rawDefault,
+      advance_when: woOptionalText(spec.advance_when ?? null, 300, 'watchout_outline_invalid') ?? null,
+      regress_when: woOptionalText(spec.regress_when ?? null, 300, 'watchout_outline_invalid') ?? null,
+    };
+  }
+  return out;
+}
+
+function woParseMetricRules(rawMetrics) {
+  if (rawMetrics === undefined || rawMetrics === null) return {};
+  const entries = Array.isArray(rawMetrics)
+    ? rawMetrics.map(item => [woObject(item) ? item.metric : null, item])
+    : (woObject(rawMetrics) ? Object.entries(rawMetrics) : null);
+  if (!entries) woFail('watchout_outline_invalid');
+  const out = {};
+  for (const [key, spec] of entries) {
+    if (typeof key !== 'string' || !WATCHOUT_ID_RE.test(key) || !woObject(spec)) woFail('watchout_outline_invalid');
+    const above = spec.alert_above ?? spec.threshold ?? spec.warn_above ?? spec.max ?? null;
+    if (above !== null && (typeof above !== 'number' || !Number.isFinite(above))) woFail('watchout_outline_invalid');
+    const days = spec.consecutive_days ?? 3;
+    if (!Number.isSafeInteger(days) || days < 2 || days > 7) woFail('watchout_outline_invalid');
+    const rising = spec.rising ?? (spec.trend === 'rising');
+    if (typeof rising !== 'boolean') woFail('watchout_outline_invalid');
+    const enabled = spec.enabled ?? true;
+    if (typeof enabled !== 'boolean') woFail('watchout_outline_invalid');
+    const action = woOptionalText(spec.action ?? spec.advice ?? null, 240, 'watchout_outline_invalid') ?? null;
+    out[key] = {
+      title: spec.title !== undefined ? woCleanText(spec.title, 1, 120, 'watchout_outline_invalid') : key,
+      alert_above: above,
+      consecutive_days: days,
+      rising,
+      action,
+      enabled,
+    };
+  }
+  return out;
+}
+
+function woParseRedFlags(rawFlags) {
+  if (rawFlags === undefined || rawFlags === null) return [];
+  const list = Array.isArray(rawFlags) ? rawFlags : (woObject(rawFlags) && Array.isArray(rawFlags.items) ? rawFlags.items : null);
+  if (!list || list.length > WATCHOUT_LIMITS.redFlags) woFail('watchout_outline_invalid');
+  return list.map(item => {
+    if (typeof item === 'string') return woCleanText(item, 1, 300, 'watchout_outline_invalid');
+    if (woObject(item)) {
+      const title = woCleanText(item.title ?? item.symptom ?? item.trigger ?? item.label, 1, 200, 'watchout_outline_invalid');
+      const action = woOptionalText(item.action ?? item.advice ?? item.detail ?? null, 200, 'watchout_outline_invalid');
+      return action ? `${title} → ${action}` : title;
+    }
+    woFail('watchout_outline_invalid');
+  });
+}
+
+function woResolveTier(entry) {
+  if (entry.tier !== undefined && entry.tier !== null) {
+    if (!WATCHOUT_TIERS.includes(entry.tier)) woFail('watchout_outline_invalid');
+    return entry.tier;
+  }
+  if (entry.max_level !== undefined && entry.max_level !== null) {
+    if (!Object.hasOwn(WATCHOUT_MAX_LEVEL_TO_TIER, entry.max_level)) woFail('watchout_outline_invalid');
+    return WATCHOUT_MAX_LEVEL_TO_TIER[entry.max_level];
+  }
+  return 'B';
+}
+
+function woLoadOutline(root) {
+  const text = woReadText(root, ['outline.json'], WATCHOUT_LIMITS.outlineBytes);
+  if (text === null) {
+    return {
+      loaded: false,
+      schema: null,
+      updated_at: null,
+      main_line: null,
+      caps: null,
+      anchors: {},
+      items: [],
+      rules: [],
+      progressions: {},
+      metric_rules: {},
+      red_flags: [],
+    };
+  }
+  let raw;
+  try { raw = JSON.parse(text); } catch { woFail('watchout_file_invalid'); }
+  if (!woObject(raw)) woFail('watchout_file_invalid');
+  const isLegacyFormat = raw.format === 'watchout-outline-v1';
+  const isDailySchema = typeof raw.schema === 'string' && WATCHOUT_OUTLINE_SCHEMAS.includes(raw.schema);
+  if (!isLegacyFormat && !isDailySchema) woFail('watchout_file_invalid');
+
+  const anchors = {...woBuildDefaultAnchors()};
+  if (raw.anchors !== undefined && raw.anchors !== null) {
+    if (!woObject(raw.anchors)) woFail('watchout_outline_invalid');
+    for (const [key, spec] of Object.entries(raw.anchors)) {
+      anchors[key] = woParseAnchorEntry(key, spec);
+    }
+  }
+  const progressions = woParseProgressions(raw.progressions, raw.quad_progression);
+  const metricRules = woParseMetricRules(raw.metrics ?? raw.metric_rules ?? raw.alert_rules ?? (woObject(raw.main_line) ? raw.main_line.alert_rules : null));
+  const redFlags = woParseRedFlags(raw.red_flags ?? raw.red_flags_escalate_to_call);
+  const mainLine = typeof raw.main_line === 'string'
+    ? woCleanText(raw.main_line, 1, 500, 'watchout_outline_invalid')
+    : (woObject(raw.main_line) ? woClone(raw.main_line) : null);
+  const caps = woObject(raw.caps) ? woClone(raw.caps) : null;
+
+  const rawNodes = raw.nodes ?? raw.items;
+  if (!Array.isArray(rawNodes) || rawNodes.length > WATCHOUT_LIMITS.outlineItems) woFail('watchout_outline_invalid');
+  const rawExtraRules = raw.rules ?? [];
+  if (!Array.isArray(rawExtraRules) || rawNodes.length + rawExtraRules.length > WATCHOUT_LIMITS.outlineItems) {
+    woFail('watchout_outline_invalid');
+  }
+
+  const seen = new Set();
+  const items = [];
+  const rules = [];
+  const parseEntry = (entry, forceRule = false) => {
+    if (!woObject(entry) || typeof entry.id !== 'string' || !WATCHOUT_ID_RE.test(entry.id) || seen.has(entry.id)) {
+      woFail('watchout_outline_invalid');
+    }
+    seen.add(entry.id);
+    const rawKind = forceRule ? (entry.kind ?? 'rule') : (entry.kind ?? null);
+    if (rawKind !== null && (typeof rawKind !== 'string' || !WATCHOUT_ID_RE.test(rawKind)
+      || (isLegacyFormat && !WATCHOUT_SCHEDULED_KINDS.includes(rawKind) && !WATCHOUT_RULE_KINDS.includes(rawKind)))) {
+      woFail('watchout_outline_invalid');
+    }
+    const isRule = forceRule || (rawKind !== null && !WATCHOUT_SCHEDULED_KINDS.includes(rawKind));
+    const titleSource = entry.title ?? entry.label ?? entry.name ?? (isRule ? entry.trigger : undefined);
+    const title = woCleanText(titleSource, 1, 160, 'watchout_outline_invalid');
+    const tier = woResolveTier(entry);
+    const maxLevel = typeof entry.max_level === 'string' ? entry.max_level : null;
+    const explicitDays = woNormalizeDays(entry.days);
+    const enabled = entry.enabled ?? true;
+    if (typeof enabled !== 'boolean') woFail('watchout_outline_invalid');
+    const rawNotes = entry.notes ?? entry.note ?? entry.detail ?? (isRule ? entry.advice : undefined);
+    const maxNotesLen = isLegacyFormat ? 300 : 1000;
+    const notes = rawNotes === undefined || rawNotes === null ? null : woCleanText(rawNotes, 0, maxNotesLen, 'watchout_outline_invalid');
+    const subItems = woParseSubItems(entry.sub_items ?? entry.items ?? entry.checklist ?? entry.steps);
+
+    if (isRule) {
+      let intervalMinutes = Number.isSafeInteger(entry.interval_minutes) && entry.interval_minutes > 0 ? entry.interval_minutes : null;
+      if (intervalMinutes === null && typeof entry.every === 'string') {
+        const em = entry.every.trim().match(new RegExp('^(?:(\\d+)h)?(?:(\\d+)m)?' + WATCHOUT_END));
+        if (em && (em[1] || em[2])) intervalMinutes = Number(em[1] ?? 0) * 60 + Number(em[2] ?? 0);
+      }
+      rules.push({
+        id: entry.id,
+        kind: rawKind ?? 'rule',
+        title,
+        tier,
+        max_level: maxLevel,
+        days: explicitDays,
+        trigger: woOptionalText(entry.trigger ?? null, 160, 'watchout_outline_invalid') ?? null,
+        advice: woOptionalText(entry.advice ?? null, 300, 'watchout_outline_invalid') ?? null,
+        interval_minutes: intervalMinutes,
+        notes: notes || null,
+        sub_items: subItems,
+        enabled,
+      });
+      return;
+    }
+
+    let winStart = null, winEnd = null;
+    if (entry.window !== undefined && entry.window !== null) {
+      if (Array.isArray(entry.window) && entry.window.length === 2) {
+        [winStart, winEnd] = entry.window;
+      } else if (woObject(entry.window) && (entry.window.start !== undefined || entry.window.end !== undefined)) {
+        winStart = entry.window.start ?? null;
+        winEnd = entry.window.end ?? null;
+      } else {
+        woFail('watchout_outline_invalid');
+      }
+    }
+    const rawTimeInput = entry.time ?? entry.at ?? winStart ?? null;
+    const rawWindowEndInput = entry.window_end ?? winEnd ?? null;
+    const {inlineDays: startDays, parsedTime} = woSplitDayAndTimeExpr(rawTimeInput);
+    const {inlineDays: endDays, parsedTime: parsedWindowEnd} = woSplitDayAndTimeExpr(rawWindowEndInput);
+    if (parsedTime?.kind === 'relative' && !Object.hasOwn(anchors, parsedTime.anchor)) woFail('watchout_outline_invalid');
+    if (parsedWindowEnd?.kind === 'relative' && !Object.hasOwn(anchors, parsedWindowEnd.anchor)) woFail('watchout_outline_invalid');
+
+    let days = explicitDays;
+    for (const extra of [startDays, endDays]) {
+      if (extra) days = days ? [...new Set([...days, ...extra])] : extra;
+    }
+
+    const category = entry.category ?? 'other';
+    if (isLegacyFormat ? !WATCHOUT_CATEGORIES.includes(category) : (typeof category !== 'string' || !WATCHOUT_ID_RE.test(category))) {
+      woFail('watchout_outline_invalid');
+    }
+    const absenceCheck = entry.absence_check ?? null;
+    if (absenceCheck !== null && (isLegacyFormat
+      ? !WATCHOUT_ABSENCE_CHECKS.includes(absenceCheck)
+      : (typeof absenceCheck !== 'string' || !WATCHOUT_ID_RE.test(absenceCheck)))) {
+      woFail('watchout_outline_invalid');
+    }
+    const rawProgKey = entry.progression_key ?? (typeof entry.progression === 'string' ? entry.progression : null) ?? null;
+    if (rawProgKey !== null && (typeof rawProgKey !== 'string' || !WATCHOUT_ID_RE.test(rawProgKey))) {
+      woFail('watchout_outline_invalid');
+    }
+
+    items.push({
+      id: entry.id,
+      kind: rawKind ?? 'checklist',
+      title,
+      tier,
+      max_level: maxLevel,
+      time: parsedTime?.kind === 'fixed' ? parsedTime.hhmm : null,
+      window_end: parsedWindowEnd?.kind === 'fixed' ? parsedWindowEnd.hhmm : null,
+      time_spec: parsedTime,
+      window_end_spec: parsedWindowEnd,
+      days,
+      category,
+      absence_check: absenceCheck,
+      notes: notes || null,
+      sub_items: subItems,
+      progression_key: rawProgKey,
+      enabled,
+    });
+  };
+
+  for (const entry of rawNodes) parseEntry(entry, false);
+  for (const entry of rawExtraRules) parseEntry(entry, true);
+
+  const outline = {
+    loaded: true,
+    schema: isDailySchema ? raw.schema : 'watchout-outline-v1',
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    main_line: mainLine,
+    caps,
+    anchors,
+    items,
+    rules,
+    progressions,
+    metric_rules: metricRules,
+    red_flags: redFlags,
+  };
+
+  // Validate weekday and weekend anchor cycles & default time windows fail-closed at load time.
+  for (const probeDate of ['2026-12-14', '2026-12-12']) {
+    const resolvedAnchors = woResolveAnchors(outline, {wake_at: null}, probeDate);
+    for (const item of items) {
+      const tStart = woEvalTimeExpr(item.time_spec, resolvedAnchors);
+      const tEnd = woEvalTimeExpr(item.window_end_spec, resolvedAnchors);
+      if (tStart !== null && tEnd !== null && woLogicalMinutes(tEnd) < woLogicalMinutes(tStart)) {
+        woFail('watchout_outline_invalid');
+      }
+    }
+  }
+  return outline;
+}
+
+function woLoadState(root) {
+  const raw = woReadJson(root, ['state.json'], WATCHOUT_LIMITS.stateBytes, 'watchout-state-v1');
+  if (!raw) return {format: 'watchout-state-v1', updated_at: null, stages: {}, history: []};
+  const stages = {};
+  if (woObject(raw.stages)) {
+    for (const [key, st] of Object.entries(raw.stages)) {
+      if (!WATCHOUT_ID_RE.test(key) || !woObject(st) || !Number.isSafeInteger(st.index) || st.index < 0) continue;
+      stages[key] = {
+        index: st.index,
+        updated_at: typeof st.updated_at === 'string' ? st.updated_at : null,
+        note: typeof st.note === 'string' ? st.note : null,
+      };
+    }
+  }
+  const history = Array.isArray(raw.history)
+    ? raw.history.filter(h => woObject(h) && woObject(h.stages)).slice(-WATCHOUT_LIMITS.stateHistory)
+    : [];
+  return {
+    format: 'watchout-state-v1',
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    stages,
+    history,
+  };
+}
+function woSaveState(root, state) {
+  const doc = {
+    format: 'watchout-state-v1',
+    updated_at: state.updated_at,
+    stages: state.stages,
+    history: state.history.slice(-WATCHOUT_LIMITS.stateHistory),
+  };
+  woWriteAtomic(root, ['state.json'], JSON.stringify(doc, null, 2) + '\n');
+}
+function woPushStateHistory(state, summary, nowIso) {
+  state.history.push({
+    stages: woClone(state.stages),
+    summary,
+    at: nowIso,
+  });
+  if (state.history.length > WATCHOUT_LIMITS.stateHistory) {
+    state.history.splice(0, state.history.length - WATCHOUT_LIMITS.stateHistory);
+  }
+}
+function woProjectProgression(key, prog, state) {
+  const saved = state?.stages?.[key] ?? null;
+  const rawIndex = saved ? saved.index : prog.default_index;
+  const idx = Math.max(0, Math.min(prog.stages.length - 1, rawIndex));
+  const stage = prog.stages[idx];
+  return {
+    key,
+    title: prog.title,
+    stage_index: idx,
+    total_stages: prog.stages.length,
+    stage_name: stage.name,
+    stage_detail: stage.detail,
+    advance_when: prog.advance_when,
+    regress_when: prog.regress_when,
+    updated_at: saved?.updated_at ?? null,
+    note: saved?.note ?? null,
+  };
+}
+function woProjectProgressions(outline, state) {
+  const out = {};
+  for (const [key, prog] of Object.entries(outline.progressions ?? {})) {
+    out[key] = woProjectProgression(key, prog, state);
+  }
+  return out;
+}
+
+const woDefaultMode = () => ({current: 'normal', updated_at: null, until: null, note: null});
+function woNormalizeMode(raw) {
+  if (!woObject(raw) || !WATCHOUT_MODES.includes(raw.current)) return woDefaultMode();
+  return {
+    current: raw.current,
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    until: typeof raw.until === 'string' && Number.isFinite(Date.parse(raw.until)) ? raw.until : null,
+    note: typeof raw.note === 'string' ? raw.note : null,
+  };
+}
+function woProjectMode(mode, nowMs) {
+  if (mode.current !== 'normal' && mode.until !== null && Date.parse(mode.until) <= nowMs) {
+    return {current: 'normal', updated_at: mode.updated_at, until: null, note: null};
+  }
+  return {...mode};
+}
+function woNormalizeDayMetrics(rawMetrics) {
+  const out = {};
+  if (!woObject(rawMetrics)) return out;
+  for (const [key, entry] of Object.entries(rawMetrics)) {
+    if (!WATCHOUT_ID_RE.test(key) || !woObject(entry) || typeof entry.value !== 'number' || !Number.isFinite(entry.value)) {
+      continue;
+    }
+    out[key] = {
+      value: woRoundMetric(entry.value),
+      updated_at: typeof entry.updated_at === 'string' ? entry.updated_at : null,
+      note: typeof entry.note === 'string' ? entry.note : null,
+    };
+    if (Object.keys(out).length >= WATCHOUT_LIMITS.dayMetrics) break;
+  }
+  return out;
+}
+
+function woLoadDay(root, date) {
+  const raw = woReadJson(root, ['days', date + '.json'], WATCHOUT_LIMITS.dayBytes, 'watchout-day-v1');
+  if (!raw) {
+    return {
+      format: 'watchout-day-v1',
+      date,
+      wake_at: null,
+      wake_note: null,
+      mode: woDefaultMode(),
+      outline_status: {},
+      metrics: {},
+      items: [],
+      history: [],
+    };
+  }
+  if (raw.date !== undefined && raw.date !== date) woFail('watchout_file_invalid');
+  const wakeAt = woValidTime(raw.wake_at) ? raw.wake_at : null;
+  const wakeNote = typeof raw.wake_note === 'string' ? raw.wake_note : null;
+  const outlineStatus = {};
+  if (woObject(raw.outline_status)) {
+    for (const [id, st] of Object.entries(raw.outline_status)) {
+      if (!WATCHOUT_ID_RE.test(id) || !woObject(st) || !['pending', 'done', 'snoozed', 'skipped'].includes(st.status)) continue;
+      outlineStatus[id] = {
+        status: st.status,
+        updated_at: typeof st.updated_at === 'string' ? st.updated_at : null,
+        snooze_until: typeof st.snooze_until === 'string' && Number.isFinite(Date.parse(st.snooze_until)) ? st.snooze_until : null,
+        note: typeof st.note === 'string' ? st.note : null,
+      };
+    }
+  }
+  const metrics = woNormalizeDayMetrics(raw.metrics);
+  const items = Array.isArray(raw.items) ? raw.items.filter(item => woObject(item)
+    && typeof item.id === 'string' && WATCHOUT_ID_RE.test(item.id)
+    && typeof item.title === 'string' && item.title.trim()
+    && WATCHOUT_ITEM_KINDS.includes(item.kind)
+    && WATCHOUT_TIERS.includes(item.tier)
+    && ['pending', 'done', 'snoozed', 'dropped'].includes(item.status)).map(item => ({
+    id: item.id,
+    title: item.title,
+    kind: item.kind,
+    tier: item.tier,
+    status: item.status,
+    trigger_event: typeof item.trigger_event === 'string' ? item.trigger_event : null,
+    due_at: typeof item.due_at === 'string' && Number.isFinite(Date.parse(item.due_at)) ? item.due_at : null,
+    snooze_until: typeof item.snooze_until === 'string' && Number.isFinite(Date.parse(item.snooze_until)) ? item.snooze_until : null,
+    note: typeof item.note === 'string' ? item.note : null,
+    created_at: typeof item.created_at === 'string' ? item.created_at : null,
+    updated_at: typeof item.updated_at === 'string' ? item.updated_at : null,
+  })) : [];
+  const history = Array.isArray(raw.history) ? raw.history.filter(h => woObject(h) && woObject(h.outline_status) && Array.isArray(h.items) && woObject(h.mode))
+    .slice(-WATCHOUT_LIMITS.dayHistory) : [];
+  return {
+    format: 'watchout-day-v1',
+    date,
+    wake_at: wakeAt,
+    wake_note: wakeNote,
+    mode: woNormalizeMode(raw.mode),
+    outline_status: outlineStatus,
+    metrics,
+    items,
+    history,
+  };
+}
+function woSaveDay(root, day) {
+  const doc = {
+    format: 'watchout-day-v1',
+    date: day.date,
+    wake_at: day.wake_at ?? null,
+    wake_note: day.wake_note ?? null,
+    mode: day.mode,
+    outline_status: day.outline_status,
+    metrics: day.metrics ?? {},
+    items: day.items,
+    history: day.history.slice(-WATCHOUT_LIMITS.dayHistory),
+  };
+  woWriteAtomic(root, ['days', day.date + '.json'], JSON.stringify(doc, null, 2) + '\n');
+}
+function woPushDayHistory(day, summary, nowIso, {stateUndo = false} = {}) {
+  day.history.push({
+    wake_at: day.wake_at ?? null,
+    wake_note: day.wake_note ?? null,
+    outline_status: woClone(day.outline_status),
+    metrics: woClone(day.metrics ?? {}),
+    items: woClone(day.items),
+    mode: woClone(day.mode),
+    ...(stateUndo ? {state_undo: true} : {}),
+    summary,
+    at: nowIso,
+  });
+  if (day.history.length > WATCHOUT_LIMITS.dayHistory) {
+    day.history.splice(0, day.history.length - WATCHOUT_LIMITS.dayHistory);
+  }
+}
+
+function woOutlineDueState(resolvedTime, resolvedWindowEnd, statusEntry, {date, today, nowMs}) {
+  const rawStatus = statusEntry?.status ?? 'pending';
+  if (rawStatus === 'done') return {status: 'done', due_state: 'done', snooze_until: null};
+  if (rawStatus === 'skipped') return {status: 'skipped', due_state: 'skipped', snooze_until: null};
+  if (rawStatus === 'snoozed') {
+    const untilMs = statusEntry?.snooze_until ? Date.parse(statusEntry.snooze_until) : NaN;
+    if (Number.isFinite(untilMs) && untilMs > nowMs) {
+      return {status: 'snoozed', due_state: 'snoozed', snooze_until: statusEntry.snooze_until};
+    }
+    return {status: 'pending', due_state: 'due', snooze_until: null};
+  }
+  if (date > today) return {status: 'pending', due_state: 'upcoming', snooze_until: null};
+  if (date < today) {
+    return {status: 'pending', due_state: resolvedTime !== null || resolvedWindowEnd !== null ? 'overdue' : 'upcoming', snooze_until: null};
+  }
+  const nowMin = woLogicalMinutes(woLocal(nowMs).time);
+  if (resolvedTime !== null) {
+    const timeMin = woLogicalMinutes(resolvedTime);
+    let endMin = resolvedWindowEnd !== null ? woLogicalMinutes(resolvedWindowEnd) : timeMin + 30;
+    if (endMin < timeMin) endMin += 1440;
+    if (nowMin < timeMin) return {status: 'pending', due_state: 'upcoming', snooze_until: null};
+    if (nowMin <= endMin) return {status: 'pending', due_state: 'due', snooze_until: null};
+    return {status: 'pending', due_state: 'overdue', snooze_until: null};
+  }
+  if (resolvedWindowEnd !== null) {
+    const endMin = woLogicalMinutes(resolvedWindowEnd);
+    return {status: 'pending', due_state: nowMin <= endMin ? 'due' : 'overdue', snooze_until: null};
+  }
+  return {status: 'pending', due_state: 'upcoming', snooze_until: null};
+}
+
+function woProjectOutline(outline, day, {date, today, nowMs, anchors = null, state = null}) {
+  const weekday = woWeekdayOf(date);
+  const resolvedAnchors = anchors ?? woResolveAnchors(outline, day, date);
+  return outline.items
+    .filter(item => item.enabled && woMatchesWeekday(item.days, weekday))
+    .map(item => {
+      const resolvedTime = woEvalTimeExpr(item.time_spec, resolvedAnchors);
+      const resolvedWindowEnd = woEvalTimeExpr(item.window_end_spec, resolvedAnchors);
+      const st = day.outline_status[item.id] ?? null;
+      const calc = woOutlineDueState(resolvedTime, resolvedWindowEnd, st, {date, today, nowMs});
+      const progKey = item.progression_key ?? null;
+      const progSpec = progKey && outline.progressions && Object.hasOwn(outline.progressions, progKey)
+        ? outline.progressions[progKey]
+        : null;
+      return {
+        id: item.id,
+        kind: item.kind ?? 'checklist',
+        title: item.title,
+        tier: item.tier,
+        max_level: item.max_level ?? null,
+        time: resolvedTime,
+        window_end: resolvedWindowEnd,
+        time_expr: item.time_spec?.expr ?? null,
+        window_end_expr: item.window_end_spec?.expr ?? null,
+        days: item.days ?? null,
+        category: item.category,
+        absence_check: item.absence_check,
+        notes: item.notes,
+        sub_items: item.sub_items ?? [],
+        progression_key: progKey,
+        progression: progSpec ? woProjectProgression(progKey, progSpec, state) : null,
+        status: calc.status,
+        due_state: calc.due_state,
+        snooze_until: calc.snooze_until,
+        note: st?.note ?? null,
+        updated_at: st?.updated_at ?? null,
+      };
+    });
+}
+
+function woProjectRules(outline, date) {
+  const weekday = woWeekdayOf(date);
+  return (outline.rules ?? []).filter(rule => rule.enabled && woMatchesWeekday(rule.days, weekday)).map(rule => ({...rule}));
+}
+
+function woComputeWeeklyMetrics(root, outline, targetDate, targetDay) {
+  const dates = [];
+  const days = [];
+  const metricNames = [];
+  for (let offset = -6; offset <= 0; offset++) {
+    const d = woAddDays(targetDate, offset);
+    dates.push(d);
+    const dayDoc = offset === 0 ? targetDay : woLoadDay(root, d);
+    days.push(dayDoc);
+    for (const name of Object.keys(dayDoc.metrics ?? {})) {
+      if (!metricNames.includes(name)) metricNames.push(name);
+    }
+  }
+  const metrics = {};
+  const alerts = [];
+  for (const name of metricNames) {
+    const daily = [];
+    for (let i = 0; i < dates.length; i++) {
+      const entry = days[i].metrics?.[name];
+      if (entry) {
+        daily.push({
+          date: dates[i],
+          value: entry.value,
+          updated_at: entry.updated_at,
+          note: entry.note,
+        });
+      }
+    }
+    if (!daily.length) continue;
+    const sum = woRoundMetric(daily.reduce((acc, p) => acc + p.value, 0));
+    const average = woRoundMetric(sum / daily.length);
+    const values = daily.map(p => p.value);
+    metrics[name] = {
+      recorded_days: daily.length,
+      sum,
+      average,
+      min: Math.min(...values),
+      max: Math.max(...values),
+      latest: daily.at(-1).value,
+      daily,
+    };
+
+    const hasExplicitRules = Object.keys(outline?.metric_rules ?? {}).length > 0;
+    const rule = outline?.metric_rules?.[name] ?? null;
+    if (hasExplicitRules && !rule) continue;
+    if (rule && !rule.enabled) continue;
+    const threshold = rule ? rule.alert_above : 30;
+    const needed = rule ? rule.consecutive_days : 3;
+    const requireRising = rule ? rule.rising : false;
+    if (threshold === null) continue;
+
+    const endIdx = days[6].metrics?.[name] !== undefined ? 6 : 5;
+    const streak = [];
+    for (let i = endIdx; i >= 0; i--) {
+      const entry = days[i].metrics?.[name];
+      if (!entry || !(entry.value > threshold)) break;
+      streak.unshift({date: dates[i], value: entry.value});
+    }
+    if (streak.length >= needed) {
+      const tail = streak.slice(-needed);
+      const isRising = tail.every((pt, idx) => idx === 0 || pt.value > tail[idx - 1].value);
+      const isNonDecreasing = tail.every((pt, idx) => idx === 0 || pt.value >= tail[idx - 1].value);
+      if (!requireRising || isRising) {
+        const label = rule?.title ?? name;
+        const actionText = rule?.action ?? null;
+        alerts.push({
+          metric: name,
+          title: label,
+          threshold,
+          consecutive_days: streak.length,
+          dates: streak.map(s => s.date),
+          values: streak.map(s => s.value),
+          trend: isRising ? 'rising' : (isNonDecreasing ? 'non_decreasing' : 'fluctuating'),
+          rising: isRising,
+          action: actionText,
+          summary: `${label}连续${streak.length}天>${threshold}（${streak.map(s => s.value).join('→')}）` + (actionText ? `：${actionText}` : ''),
+        });
+      }
+    }
+  }
+  return {
+    window_start: dates[0],
+    window_end: targetDate,
+    dates,
+    metrics,
+    alerts,
+  };
+}
+
+function woProjectItems(items, nowMs) {
+  return items.map(item => {
+    if (item.status === 'done') return {...item, due_state: 'done'};
+    if (item.status === 'dropped') return {...item, due_state: 'dropped'};
+    if (item.status === 'snoozed') {
+      const untilMs = item.snooze_until ? Date.parse(item.snooze_until) : NaN;
+      if (Number.isFinite(untilMs) && untilMs > nowMs) return {...item, due_state: 'snoozed'};
+      return {...item, status: 'pending', snooze_until: null, due_state: 'due'};
+    }
+    if (item.due_at !== null) {
+      const dueMs = Date.parse(item.due_at);
+      const dueState = nowMs < dueMs ? 'upcoming' : (nowMs <= dueMs + 30 * 60000 ? 'due' : 'overdue');
+      return {...item, due_state: dueState};
+    }
+    return {...item, due_state: 'pending'};
+  });
+}
+
+function woLoadLessons(root) {
+  const raw = woReadJson(root, ['lessons.json'], WATCHOUT_LIMITS.lessonsBytes, 'watchout-lessons-v1');
+  if (!raw) return {format: 'watchout-lessons-v1', updated_at: null, items: [], history: []};
+  const items = Array.isArray(raw.items) ? raw.items.filter(ls => woObject(ls)
+    && typeof ls.id === 'string' && WATCHOUT_LESSON_ID_RE.test(ls.id)
+    && typeof ls.trigger === 'string' && ls.trigger.trim()
+    && typeof ls.advice === 'string' && ls.advice.trim()).map(ls => ({
+    id: ls.id,
+    trigger: ls.trigger,
+    advice: ls.advice,
+    app_packages: Array.isArray(ls.app_packages) ? ls.app_packages.filter(p => typeof p === 'string' && WATCHOUT_PKG_RE.test(p)).slice(0, WATCHOUT_LIMITS.appPackages) : [],
+    cooldown_minutes: Number.isSafeInteger(ls.cooldown_minutes) && ls.cooldown_minutes >= 0 && ls.cooldown_minutes <= 10080 ? ls.cooldown_minutes : 720,
+    enabled: typeof ls.enabled === 'boolean' ? ls.enabled : true,
+    created_at: typeof ls.created_at === 'string' ? ls.created_at : null,
+    updated_at: typeof ls.updated_at === 'string' ? ls.updated_at : null,
+  })) : [];
+  const history = Array.isArray(raw.history) ? raw.history.filter(h => woObject(h) && Array.isArray(h.items))
+    .slice(-WATCHOUT_LIMITS.lessonsHistory) : [];
+  return {
+    format: 'watchout-lessons-v1',
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    items,
+    history,
+  };
+}
+function woSaveLessons(root, doc) {
+  const out = {
+    format: 'watchout-lessons-v1',
+    updated_at: doc.updated_at,
+    items: doc.items,
+    history: doc.history.slice(-WATCHOUT_LIMITS.lessonsHistory),
+  };
+  woWriteAtomic(root, ['lessons.json'], JSON.stringify(out, null, 2) + '\n');
+}
+
+function woLoadCallBrief(root) {
+  const raw = woReadJson(root, ['call_brief.json'], WATCHOUT_LIMITS.callBriefBytes, 'watchout-call-brief-v1');
+  if (!raw) return null;
+  if (typeof raw.id !== 'string' || !WATCHOUT_TARGET_FRONTENDS.includes(raw.target_frontend)
+    || typeof raw.purpose !== 'string' || !raw.purpose.trim()
+    || typeof raw.expires_at !== 'string' || !Number.isFinite(Date.parse(raw.expires_at))) {
+    woFail('watchout_file_invalid');
+  }
+  return {
+    id: raw.id,
+    target_frontend: raw.target_frontend,
+    purpose: raw.purpose,
+    checklist_ids: Array.isArray(raw.checklist_ids) ? raw.checklist_ids.filter(id => typeof id === 'string' && WATCHOUT_ID_RE.test(id)) : [],
+    opening_hint: typeof raw.opening_hint === 'string' ? raw.opening_hint : null,
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : null,
+    expires_at: raw.expires_at,
+    consumed_at: typeof raw.consumed_at === 'string' ? raw.consumed_at : null,
+    consumed_by: typeof raw.consumed_by === 'string' ? raw.consumed_by : null,
+  };
+}
+function woConsumeCallBrief(root, frontend, nowMs) {
+  if (typeof frontend !== 'string' || !frontend) return null;
+  const brief = woLoadCallBrief(root);
+  if (!brief || brief.consumed_at !== null) return null;
+  if (nowMs >= Date.parse(brief.expires_at)) return null;
+  if (brief.target_frontend !== 'any' && brief.target_frontend !== frontend) return null;
+  const consumed = {
+    ...brief,
+    consumed_at: woIsoLocal(nowMs),
+    consumed_by: frontend,
+  };
+  woWriteAtomic(root, ['call_brief.json'], JSON.stringify({format: 'watchout-call-brief-v1', ...consumed}, null, 2) + '\n');
+  return consumed;
+}
+
+function woValidatePackages(value) {
+  if (!Array.isArray(value) || value.length > WATCHOUT_LIMITS.appPackages) woFail('invalid_watchout_app_packages');
+  const out = [];
+  for (const pkg of value) {
+    if (typeof pkg !== 'string' || pkg.length > 128 || !WATCHOUT_PKG_RE.test(pkg)) woFail('invalid_watchout_app_package');
+    if (!out.includes(pkg)) out.push(pkg);
+  }
+  return out;
+}
+
+export function createWatchoutTools({stateDir, now = () => Date.now(), mapError = error => error}) {
+  const config = loadWatchoutConfig(stateDir);
+  if (!config) return null;
+  const root = config.watchout_dir;
+  const stripUnusedEmpty = (raw, schemaKeys, keepNullOrEmpty = []) => {
+    if (!woObject(raw) || Object.keys(raw).some(key => !schemaKeys.includes(key))) woFail('invalid_request');
+    const out = {};
+    for (const [key, val] of Object.entries(raw)) {
+      if ((val === null || val === '') && !keepNullOrEmpty.includes(key)) continue;
+      out[key] = val;
+    }
+    return out;
+  };
+  const checkArgs = (value, allowed, required = []) => {
+    if (!woObject(value) || Object.keys(value).some(key => !allowed.includes(key)) || required.some(key => value[key] === undefined)) {
+      woFail('invalid_request');
+    }
+  };
+
+  function watchoutToday(rawInput = {}, frontend = null) {
+    const input = stripUnusedEmpty(rawInput, ['date', 'include_completed', 'include_weekly']);
+    checkArgs(input, ['date', 'include_completed', 'include_weekly']);
+    const t = now();
+    const today = watchoutDayOf(t);
+    if (input.date !== undefined && !watchoutValidDate(input.date)) woFail('invalid_watchout_date');
+    if (input.include_completed !== undefined && typeof input.include_completed !== 'boolean') woFail('invalid_request');
+    if (input.include_weekly !== undefined && typeof input.include_weekly !== 'boolean') woFail('invalid_request');
+    const date = input.date ?? today;
+    const weekday = woWeekdayOf(date);
+    const includeCompleted = input.include_completed ?? true;
+    const includeWeekly = input.include_weekly ?? (weekday === 'sun');
+    const outline = woLoadOutline(root);
+    const state = woLoadState(root);
+    const day = woLoadDay(root, date);
+    const mode = woProjectMode(day.mode, t);
+    const anchors = woResolveAnchors(outline, day, date);
+    const allOutline = woProjectOutline(outline, day, {date, today, nowMs: t, anchors, state});
+    const allItems = woProjectItems(day.items, t);
+    const weekly = woComputeWeeklyMetrics(root, outline, date, day);
+    const counts = {
+      overdue: allOutline.filter(i => i.due_state === 'overdue').length,
+      due: allOutline.filter(i => i.due_state === 'due').length,
+      upcoming: allOutline.filter(i => i.due_state === 'upcoming').length,
+      snoozed: allOutline.filter(i => i.due_state === 'snoozed').length,
+      done: allOutline.filter(i => i.due_state === 'done').length,
+      skipped: allOutline.filter(i => i.due_state === 'skipped').length,
+      pending_items: allItems.filter(i => i.status === 'pending').length,
+    };
+    const outlineItems = includeCompleted ? allOutline : allOutline.filter(i => i.due_state !== 'done' && i.due_state !== 'skipped');
+    const tempItems = includeCompleted ? allItems : allItems.filter(i => i.status !== 'done' && i.status !== 'dropped');
+    const callBrief = date === today ? woConsumeCallBrief(root, frontend, t) : null;
+    return {
+      date,
+      weekday,
+      today,
+      now: woIsoLocal(t),
+      wake_at: day.wake_at,
+      anchors,
+      mode,
+      outline_loaded: outline.loaded,
+      outline_schema: outline.schema,
+      outline_updated_at: outline.updated_at,
+      main_line: outline.main_line,
+      outline_items: outlineItems,
+      rules: woProjectRules(outline, date),
+      progressions: woProjectProgressions(outline, state),
+      red_flags: outline.red_flags,
+      metrics_today: woClone(day.metrics),
+      metric_alerts: weekly.alerts,
+      ...(includeWeekly ? {weekly_metrics: weekly} : {}),
+      items: tempItems,
+      counts,
+      call_brief: callBrief,
+    };
+  }
+
+  function woResolveTarget(outline, day, {id, query, action, nowMs, date}) {
+    const hasId = id !== undefined, hasQuery = query !== undefined;
+    if (hasId === hasQuery) woFail('invalid_request');
+    const weekday = woWeekdayOf(date);
+    const enabledOutline = outline.items.filter(i => i.enabled && woMatchesWeekday(i.days, weekday));
+    if (hasId) {
+      if (typeof id !== 'string' || !WATCHOUT_ID_RE.test(id)) woFail('invalid_watchout_id');
+      const temp = day.items.find(i => i.id === id);
+      if (temp) return {source: 'temp', item: temp};
+      const outItem = enabledOutline.find(i => i.id === id);
+      if (outItem) return {source: 'outline', item: outItem};
+      woFail('watchout_item_not_found');
+    }
+    const needle = woCleanText(query, 1, 160, 'invalid_watchout_query').toLowerCase();
+    const projectedTemp = woProjectItems(day.items, nowMs);
+    const tempById = new Map(day.items.map(i => [i.id, i]));
+    const candidates = [
+      ...(action === 'delete' ? [] : enabledOutline.map(i => {
+        const st = day.outline_status[i.id]?.status ?? 'pending';
+        return {source: 'outline', item: i, active: st !== 'done' && st !== 'skipped'};
+      })),
+      ...projectedTemp.map(p => ({source: 'temp', item: tempById.get(p.id), active: p.status !== 'done' && p.status !== 'dropped'})),
+    ].filter(c => c.item.title.toLowerCase().includes(needle));
+    if (candidates.length === 0) woFail('watchout_item_not_found');
+    if (candidates.length === 1) return candidates[0];
+    const preferred = candidates.filter(c => action === 'reopen' ? !c.active : c.active);
+    if (preferred.length === 1) return preferred[0];
+    woFail('watchout_item_ambiguous');
+  }
+
+  function watchoutItem(rawInput = {}) {
+    const allItemKeys = [
+      'action', 'id', 'query', 'title', 'kind', 'tier', 'minutes', 'due_in_minutes', 'due_at',
+      'trigger_event', 'note', 'mode', 'time', 'metric', 'value', 'delta', 'stage_key', 'stage_index', 'direction', 'date',
+    ];
+    const keepForUpdate = rawInput?.action === 'update' ? ['action', 'due_at', 'trigger_event', 'note'] : ['action'];
+    const input = stripUnusedEmpty(rawInput, allItemKeys, keepForUpdate);
+    checkArgs(input, allItemKeys, ['action']);
+    const action = input.action;
+    if (!WATCHOUT_ITEM_ACTIONS.includes(action)) woFail('invalid_watchout_action');
+    const t = now(), nowIso = woIsoLocal(t), today = watchoutDayOf(t);
+    if (input.date !== undefined && !watchoutValidDate(input.date)) woFail('invalid_watchout_date');
+    const date = input.date ?? today;
+    const day = woLoadDay(root, date);
+
+    if (action === 'undo_last') {
+      checkArgs(input, ['action', 'date'], ['action']);
+      if (day.history.length > 0) {
+        const snap = day.history.pop();
+        if (snap.state_undo) {
+          const state = woLoadState(root);
+          if (state.history.length > 0) {
+            const stateSnap = state.history.pop();
+            state.stages = stateSnap.stages;
+            state.updated_at = nowIso;
+            woSaveState(root, state);
+          }
+        } else {
+          day.wake_at = woValidTime(snap.wake_at) ? snap.wake_at : null;
+          day.wake_note = typeof snap.wake_note === 'string' ? snap.wake_note : null;
+          day.outline_status = snap.outline_status;
+          day.metrics = woNormalizeDayMetrics(snap.metrics);
+          day.items = snap.items;
+          day.mode = snap.mode;
+        }
+        woSaveDay(root, day);
+        return {action: 'undo_last', date, undone: snap.summary ?? '上一条变更', mode: woProjectMode(day.mode, t), recorded: true};
+      }
+      const state = woLoadState(root);
+      if (state.history.length > 0) {
+        const stateSnap = state.history.pop();
+        state.stages = stateSnap.stages;
+        state.updated_at = nowIso;
+        woSaveState(root, state);
+        return {action: 'undo_last', date, undone: stateSnap.summary ?? '上一条阶段变更', mode: woProjectMode(day.mode, t), recorded: true};
+      }
+      woFail('watchout_nothing_to_undo');
+    }
+
+    if (action === 'set_mode') {
+      checkArgs(input, ['action', 'mode', 'minutes', 'note', 'date'], ['action', 'mode']);
+      if (!WATCHOUT_MODES.includes(input.mode)) woFail('invalid_watchout_mode');
+      if (input.mode === 'normal' && input.minutes !== undefined) woFail('invalid_request');
+      let until = null;
+      if (input.minutes !== undefined) {
+        if (!Number.isSafeInteger(input.minutes) || input.minutes < 5 || input.minutes > 1440) woFail('invalid_watchout_minutes');
+        until = woIsoLocal(t + input.minutes * 60000);
+      }
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note') ?? null;
+      woPushDayHistory(day, `set_mode:${input.mode}`, nowIso);
+      day.mode = {current: input.mode, updated_at: nowIso, until, note};
+      woSaveDay(root, day);
+      return {action: 'set_mode', date, mode: woProjectMode(day.mode, t), recorded: true};
+    }
+
+    const outline = woLoadOutline(root);
+
+    if (action === 'wake') {
+      checkArgs(input, ['action', 'time', 'note', 'date'], ['action']);
+      let wakeTime;
+      if (input.time !== undefined) {
+        if (!woValidTime(input.time)) woFail('invalid_watchout_time');
+        wakeTime = input.time;
+      } else {
+        wakeTime = woLocal(t).time;
+      }
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note');
+      woPushDayHistory(day, `wake:${wakeTime}`, nowIso);
+      day.wake_at = wakeTime;
+      if (note !== undefined) day.wake_note = note;
+      woSaveDay(root, day);
+      const state = woLoadState(root);
+      const anchors = woResolveAnchors(outline, day, date);
+      const outlineItems = woProjectOutline(outline, day, {date, today, nowMs: t, anchors, state});
+      return {
+        action: 'wake',
+        date,
+        wake_at: day.wake_at,
+        anchors,
+        outline_items: outlineItems,
+        recorded: true,
+      };
+    }
+
+    if (action === 'log_metric') {
+      checkArgs(input, ['action', 'metric', 'value', 'delta', 'note', 'date'], ['action', 'metric']);
+      if (typeof input.metric !== 'string' || !WATCHOUT_ID_RE.test(input.metric)) woFail('invalid_watchout_metric');
+      const hasValue = input.value !== undefined, hasDelta = input.delta !== undefined;
+      if (hasValue === hasDelta) woFail('invalid_request');
+      const rawNum = hasValue ? input.value : input.delta;
+      if (typeof rawNum !== 'number' || !Number.isFinite(rawNum) || Math.abs(rawNum) > 1e9) {
+        woFail('invalid_watchout_metric_value');
+      }
+      const prev = day.metrics[input.metric] ?? null;
+      if (!prev && Object.keys(day.metrics).length >= WATCHOUT_LIMITS.dayMetrics) {
+        woFail('watchout_day_metrics_full');
+      }
+      const nextVal = woRoundMetric(hasValue ? input.value : (prev ? prev.value : 0) + input.delta);
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note');
+      woPushDayHistory(day, `log_metric:${input.metric}:${nextVal}`, nowIso);
+      day.metrics[input.metric] = {
+        value: nextVal,
+        updated_at: nowIso,
+        note: note !== undefined ? note : (prev?.note ?? null),
+      };
+      woSaveDay(root, day);
+      return {
+        action: 'log_metric',
+        date,
+        metric: input.metric,
+        entry: {...day.metrics[input.metric]},
+        metrics_today: woClone(day.metrics),
+        recorded: true,
+      };
+    }
+
+    if (action === 'set_stage') {
+      checkArgs(input, ['action', 'stage_key', 'stage_index', 'direction', 'note', 'date'], ['action', 'stage_key']);
+      if (typeof input.stage_key !== 'string' || !WATCHOUT_ID_RE.test(input.stage_key)) woFail('invalid_watchout_stage_key');
+      const hasIndex = input.stage_index !== undefined, hasDir = input.direction !== undefined;
+      if (hasIndex === hasDir) woFail('invalid_request');
+      if (!outline.loaded || !Object.hasOwn(outline.progressions, input.stage_key)) woFail('watchout_stage_not_found');
+      const prog = outline.progressions[input.stage_key];
+      const state = woLoadState(root);
+      const prevProjected = woProjectProgression(input.stage_key, prog, state);
+      let nextIndex;
+      if (hasIndex) {
+        if (!Number.isSafeInteger(input.stage_index) || input.stage_index < 0 || input.stage_index >= prog.stages.length) {
+          woFail('invalid_watchout_stage_index');
+        }
+        nextIndex = input.stage_index;
+      } else {
+        if (!WATCHOUT_STAGE_DIRECTIONS.includes(input.direction)) woFail('invalid_watchout_stage_direction');
+        const step = input.direction === 'advance' ? 1 : -1;
+        nextIndex = Math.max(0, Math.min(prog.stages.length - 1, prevProjected.stage_index + step));
+      }
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note') ?? null;
+      const summary = `set_stage:${input.stage_key}:${prevProjected.stage_index}->${nextIndex}`;
+      woPushStateHistory(state, summary, nowIso);
+      state.stages[input.stage_key] = {
+        index: nextIndex,
+        updated_at: nowIso,
+        note,
+      };
+      state.updated_at = nowIso;
+      woSaveState(root, state);
+      woPushDayHistory(day, summary, nowIso, {stateUndo: true});
+      woSaveDay(root, day);
+      return {
+        action: 'set_stage',
+        stage_key: input.stage_key,
+        previous_index: prevProjected.stage_index,
+        stage_index: nextIndex,
+        progression: woProjectProgression(input.stage_key, prog, state),
+        recorded: true,
+      };
+    }
+
+    if (['done', 'reopen', 'snooze', 'skip'].includes(action)) {
+      const allowed = action === 'snooze'
+        ? ['action', 'id', 'query', 'minutes', 'note', 'date']
+        : ['action', 'id', 'query', 'note', 'date'];
+      checkArgs(input, allowed, ['action']);
+      let snoozeUntil = null;
+      if (action === 'snooze') {
+        const mins = input.minutes ?? 20;
+        if (!Number.isSafeInteger(mins) || mins < 5 || mins > 720) woFail('invalid_watchout_minutes');
+        snoozeUntil = woIsoLocal(t + mins * 60000);
+      }
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note');
+      const target = woResolveTarget(outline, day, {id: input.id, query: input.query, action, nowMs: t, date});
+      woPushDayHistory(day, `${action}:${target.item.id}:${target.item.title}`, nowIso);
+      if (target.source === 'outline') {
+        const prev = day.outline_status[target.item.id];
+        const status = action === 'done' ? 'done' : action === 'reopen' ? 'pending' : action === 'snooze' ? 'snoozed' : 'skipped';
+        day.outline_status[target.item.id] = {
+          status,
+          updated_at: nowIso,
+          snooze_until: snoozeUntil,
+          note: note !== undefined ? note : (prev?.note ?? null),
+        };
+        woSaveDay(root, day);
+        const state = woLoadState(root);
+        const projected = woProjectOutline(outline, day, {date, today, nowMs: t, state}).find(i => i.id === target.item.id);
+        return {action, date, source: 'outline', item: projected, recorded: true};
+      }
+      const tempStatus = action === 'done' ? 'done' : action === 'reopen' ? 'pending' : action === 'snooze' ? 'snoozed' : 'dropped';
+      target.item.status = tempStatus;
+      target.item.snooze_until = snoozeUntil;
+      if (note !== undefined) target.item.note = note;
+      target.item.updated_at = nowIso;
+      woSaveDay(root, day);
+      const projected = woProjectItems([target.item], t)[0];
+      return {action, date, source: 'temp', item: projected, recorded: true};
+    }
+
+    if (action === 'add') {
+      checkArgs(input, ['action', 'title', 'kind', 'tier', 'due_in_minutes', 'due_at', 'trigger_event', 'note', 'date'], ['action', 'title']);
+      if (input.due_in_minutes !== undefined && input.due_at !== undefined) woFail('invalid_request');
+      if (day.items.length >= WATCHOUT_LIMITS.dayItems) woFail('watchout_day_items_full');
+      const title = woCleanText(input.title, 1, 160, 'invalid_watchout_title');
+      const kind = input.kind ?? 'followup';
+      if (!WATCHOUT_ITEM_KINDS.includes(kind)) woFail('invalid_watchout_kind');
+      const tier = input.tier ?? 'B';
+      if (!WATCHOUT_TIERS.includes(tier)) woFail('invalid_watchout_tier');
+      let dueAt = null;
+      if (input.due_in_minutes !== undefined) {
+        if (!Number.isSafeInteger(input.due_in_minutes) || input.due_in_minutes < 1 || input.due_in_minutes > 1440) woFail('invalid_watchout_minutes');
+        dueAt = woIsoLocal(t + input.due_in_minutes * 60000);
+      } else if (input.due_at !== undefined && input.due_at !== null) {
+        if (!woValidIso(input.due_at)) woFail('invalid_watchout_due_at');
+        dueAt = input.due_at;
+      }
+      const triggerEvent = woOptionalText(input.trigger_event, 120, 'invalid_watchout_trigger_event') ?? null;
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note') ?? null;
+      const outlineIds = new Set([...outline.items.map(i => i.id), ...(outline.rules ?? []).map(r => r.id)]);
+      let id;
+      do { id = 'wo_' + woCrypto.randomBytes(6).toString('hex'); } while (outlineIds.has(id) || day.items.some(i => i.id === id));
+      const created = {
+        id,
+        title,
+        kind,
+        tier,
+        status: 'pending',
+        trigger_event: triggerEvent,
+        due_at: dueAt,
+        snooze_until: null,
+        note,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      woPushDayHistory(day, `add:${id}:${title}`, nowIso);
+      day.items.push(created);
+      woSaveDay(root, day);
+      return {action: 'add', date, item: woProjectItems([created], t)[0], recorded: true};
+    }
+
+    if (action === 'update') {
+      checkArgs(input, ['action', 'id', 'title', 'kind', 'tier', 'due_in_minutes', 'due_at', 'trigger_event', 'note', 'date'], ['action', 'id']);
+      if (typeof input.id !== 'string' || !WATCHOUT_ID_RE.test(input.id)) woFail('invalid_watchout_id');
+      if (input.due_in_minutes !== undefined && input.due_at !== undefined) woFail('invalid_request');
+      const patchKeys = ['title', 'kind', 'tier', 'due_in_minutes', 'due_at', 'trigger_event', 'note'];
+      if (!patchKeys.some(k => input[k] !== undefined)) woFail('invalid_request');
+      const item = day.items.find(i => i.id === input.id);
+      if (!item) {
+        if (outline.items.some(i => i.id === input.id) || (outline.rules ?? []).some(r => r.id === input.id)) {
+          woFail('watchout_outline_readonly');
+        }
+        woFail('watchout_item_not_found');
+      }
+      const nextTitle = input.title !== undefined ? woCleanText(input.title, 1, 160, 'invalid_watchout_title') : item.title;
+      const nextKind = input.kind !== undefined ? input.kind : item.kind;
+      if (!WATCHOUT_ITEM_KINDS.includes(nextKind)) woFail('invalid_watchout_kind');
+      const nextTier = input.tier !== undefined ? input.tier : item.tier;
+      if (!WATCHOUT_TIERS.includes(nextTier)) woFail('invalid_watchout_tier');
+      let nextDueAt = item.due_at;
+      if (input.due_in_minutes !== undefined) {
+        if (!Number.isSafeInteger(input.due_in_minutes) || input.due_in_minutes < 1 || input.due_in_minutes > 1440) woFail('invalid_watchout_minutes');
+        nextDueAt = woIsoLocal(t + input.due_in_minutes * 60000);
+      } else if (input.due_at !== undefined) {
+        if (input.due_at === null || input.due_at === '') nextDueAt = null;
+        else if (!woValidIso(input.due_at)) woFail('invalid_watchout_due_at');
+        else nextDueAt = input.due_at;
+      }
+      const nextTrigger = input.trigger_event !== undefined
+        ? (input.trigger_event === '' ? null : woOptionalText(input.trigger_event, 120, 'invalid_watchout_trigger_event'))
+        : item.trigger_event;
+      const nextNote = input.note !== undefined
+        ? (input.note === '' ? null : woOptionalText(input.note, 300, 'invalid_watchout_note'))
+        : item.note;
+      woPushDayHistory(day, `update:${item.id}:${item.title}`, nowIso);
+      item.title = nextTitle;
+      item.kind = nextKind;
+      item.tier = nextTier;
+      item.due_at = nextDueAt;
+      item.trigger_event = nextTrigger;
+      item.note = nextNote;
+      item.updated_at = nowIso;
+      woSaveDay(root, day);
+      return {action: 'update', date, item: woProjectItems([item], t)[0], recorded: true};
+    }
+
+    // action === 'delete'
+    checkArgs(input, ['action', 'id', 'query', 'date'], ['action']);
+    if (input.id !== undefined && (outline.items.some(i => i.id === input.id) || (outline.rules ?? []).some(r => r.id === input.id))
+      && !day.items.some(i => i.id === input.id)) {
+      woFail('watchout_outline_readonly');
+    }
+    const target = woResolveTarget(outline, day, {id: input.id, query: input.query, action: 'delete', nowMs: t, date});
+    const idx = day.items.findIndex(i => i.id === target.item.id);
+    if (idx < 0) woFail('watchout_item_not_found');
+    woPushDayHistory(day, `delete:${target.item.id}:${target.item.title}`, nowIso);
+    const [removed] = day.items.splice(idx, 1);
+    woSaveDay(root, day);
+    return {action: 'delete', date, removed, recorded: true};
+  }
+
+  function watchoutLesson(rawInput = {}) {
+    if (!woObject(rawInput)) woFail('invalid_request');
+    const allLessonKeys = [
+      'action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled',
+      'include_disabled', 'target_frontend', 'purpose', 'checklist_ids', 'opening_hint', 'ttl_minutes',
+    ];
+    const input = stripUnusedEmpty(rawInput, allLessonKeys);
+    const action = input.action ?? 'list';
+    if (!WATCHOUT_LESSON_ACTIONS.includes(action)) woFail('invalid_watchout_lesson_action');
+    const t = now(), nowIso = woIsoLocal(t);
+
+    if (action === 'set_call_brief') {
+      checkArgs(input, ['action', 'target_frontend', 'purpose', 'checklist_ids', 'opening_hint', 'ttl_minutes'], ['purpose']);
+      const targetFrontend = input.target_frontend ?? 'any';
+      if (!WATCHOUT_TARGET_FRONTENDS.includes(targetFrontend)) woFail('invalid_watchout_target_frontend');
+      const purpose = woCleanText(input.purpose, 1, 400, 'invalid_watchout_purpose');
+      const ttl = input.ttl_minutes ?? 5;
+      if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 30) woFail('invalid_watchout_ttl');
+      let checklistIds = [];
+      if (input.checklist_ids !== undefined) {
+        if (!Array.isArray(input.checklist_ids) || input.checklist_ids.length > WATCHOUT_LIMITS.checklistIds
+          || input.checklist_ids.some(id => typeof id !== 'string' || !WATCHOUT_ID_RE.test(id))) {
+          woFail('invalid_watchout_checklist_ids');
+        }
+        checklistIds = [...new Set(input.checklist_ids)];
+      }
+      const openingHint = woOptionalText(input.opening_hint, 240, 'invalid_watchout_opening_hint') ?? null;
+      const brief = {
+        id: 'cb_' + woCrypto.randomBytes(6).toString('hex'),
+        target_frontend: targetFrontend,
+        purpose,
+        checklist_ids: checklistIds,
+        opening_hint: openingHint,
+        created_at: nowIso,
+        expires_at: woIsoLocal(t + ttl * 60000),
+        consumed_at: null,
+        consumed_by: null,
+      };
+      woWriteAtomic(root, ['call_brief.json'], JSON.stringify({format: 'watchout-call-brief-v1', ...brief}, null, 2) + '\n');
+      return {action: 'set_call_brief', call_brief: brief, recorded: true};
+    }
+
+    if (action === 'clear_call_brief') {
+      checkArgs(input, ['action']);
+      const cleared = woRemoveFile(root, ['call_brief.json']);
+      return {action: 'clear_call_brief', cleared, recorded: true};
+    }
+
+    const doc = woLoadLessons(root);
+    if (action === 'list') {
+      checkArgs(input, ['action', 'include_disabled']);
+      if (input.include_disabled !== undefined && typeof input.include_disabled !== 'boolean') woFail('invalid_request');
+      const includeDisabled = input.include_disabled ?? true;
+      const lessons = includeDisabled ? doc.items : doc.items.filter(i => i.enabled);
+      const brief = woLoadCallBrief(root);
+      const activeBrief = brief && brief.consumed_at === null && t < Date.parse(brief.expires_at)
+        ? {id: brief.id, target_frontend: brief.target_frontend, expires_at: brief.expires_at}
+        : null;
+      return {action: 'list', updated_at: doc.updated_at, lessons, total: lessons.length, pending_call_brief: activeBrief};
+    }
+
+    if (action === 'undo_last') {
+      checkArgs(input, ['action']);
+      if (!doc.history.length) woFail('watchout_nothing_to_undo');
+      const snap = doc.history.pop();
+      doc.items = snap.items;
+      doc.updated_at = nowIso;
+      woSaveLessons(root, doc);
+      return {action: 'undo_last', undone: snap.summary ?? '上一条教训变更', total: doc.items.length, recorded: true};
+    }
+
+    const pushHistory = summary => {
+      doc.history.push({items: woClone(doc.items), summary, at: nowIso});
+      if (doc.history.length > WATCHOUT_LIMITS.lessonsHistory) {
+        doc.history.splice(0, doc.history.length - WATCHOUT_LIMITS.lessonsHistory);
+      }
+    };
+
+    if (action === 'add') {
+      checkArgs(input, ['action', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled'], ['trigger', 'advice']);
+      if (doc.items.length >= WATCHOUT_LIMITS.lessons) woFail('watchout_lessons_full');
+      const trigger = woCleanText(input.trigger, 1, 120, 'invalid_watchout_trigger');
+      const advice = woCleanText(input.advice, 1, 240, 'invalid_watchout_advice');
+      const appPackages = input.app_packages !== undefined ? woValidatePackages(input.app_packages) : [];
+      const cooldown = input.cooldown_minutes ?? 720;
+      if (!Number.isSafeInteger(cooldown) || cooldown < 0 || cooldown > 10080) woFail('invalid_watchout_cooldown');
+      const enabled = input.enabled ?? true;
+      if (typeof enabled !== 'boolean') woFail('invalid_request');
+      let id;
+      do { id = 'ls_' + woCrypto.randomBytes(6).toString('hex'); } while (doc.items.some(i => i.id === id));
+      const lesson = {
+        id,
+        trigger,
+        advice,
+        app_packages: appPackages,
+        cooldown_minutes: cooldown,
+        enabled,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      pushHistory(`add:${id}:${trigger}`);
+      doc.items.push(lesson);
+      doc.updated_at = nowIso;
+      woSaveLessons(root, doc);
+      return {action: 'add', lesson, recorded: true};
+    }
+
+    if (action === 'update') {
+      checkArgs(input, ['action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled'], ['id']);
+      if (typeof input.id !== 'string' || !WATCHOUT_LESSON_ID_RE.test(input.id)) woFail('invalid_watchout_lesson_id');
+      if (!['trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled'].some(k => input[k] !== undefined)) woFail('invalid_request');
+      const lesson = doc.items.find(i => i.id === input.id);
+      if (!lesson) woFail('watchout_lesson_not_found');
+      const nextTrigger = input.trigger !== undefined ? woCleanText(input.trigger, 1, 120, 'invalid_watchout_trigger') : lesson.trigger;
+      const nextAdvice = input.advice !== undefined ? woCleanText(input.advice, 1, 240, 'invalid_watchout_advice') : lesson.advice;
+      const nextPackages = input.app_packages !== undefined ? woValidatePackages(input.app_packages) : lesson.app_packages;
+      let nextCooldown = lesson.cooldown_minutes;
+      if (input.cooldown_minutes !== undefined) {
+        if (!Number.isSafeInteger(input.cooldown_minutes) || input.cooldown_minutes < 0 || input.cooldown_minutes > 10080) {
+          woFail('invalid_watchout_cooldown');
+        }
+        nextCooldown = input.cooldown_minutes;
+      }
+      if (input.enabled !== undefined && typeof input.enabled !== 'boolean') woFail('invalid_request');
+      const nextEnabled = input.enabled ?? lesson.enabled;
+      pushHistory(`update:${lesson.id}:${lesson.trigger}`);
+      lesson.trigger = nextTrigger;
+      lesson.advice = nextAdvice;
+      lesson.app_packages = nextPackages;
+      lesson.cooldown_minutes = nextCooldown;
+      lesson.enabled = nextEnabled;
+      lesson.updated_at = nowIso;
+      doc.updated_at = nowIso;
+      woSaveLessons(root, doc);
+      return {action: 'update', lesson: {...lesson}, recorded: true};
+    }
+
+    // action === 'delete'
+    checkArgs(input, ['action', 'id'], ['id']);
+    if (typeof input.id !== 'string' || !WATCHOUT_LESSON_ID_RE.test(input.id)) woFail('invalid_watchout_lesson_id');
+    const idx = doc.items.findIndex(i => i.id === input.id);
+    if (idx < 0) woFail('watchout_lesson_not_found');
+    pushHistory(`delete:${doc.items[idx].id}:${doc.items[idx].trigger}`);
+    const [removed] = doc.items.splice(idx, 1);
+    doc.updated_at = nowIso;
+    woSaveLessons(root, doc);
+    return {action: 'delete', removed, recorded: true};
+  }
+
+  function contextBlock({frontend = null} = {}) {
+    const t = now(), today = watchoutDayOf(t);
+    const outline = woLoadOutline(root);
+    const state = woLoadState(root);
+    const day = woLoadDay(root, today);
+    const mode = woProjectMode(day.mode, t);
+    const consumedBrief = woConsumeCallBrief(root, frontend, t);
+    const dueOutline = woProjectOutline(outline, day, {date: today, today, nowMs: t, state})
+      .filter(i => i.due_state === 'due' || i.due_state === 'overdue')
+      .sort((a, b) => WATCHOUT_TIER_RANK[a.tier] - WATCHOUT_TIER_RANK[b.tier] || (a.due_state === 'overdue' ? -1 : 1));
+    const pendingItems = woProjectItems(day.items, t)
+      .filter(i => i.status === 'pending')
+      .sort((a, b) => WATCHOUT_TIER_RANK[a.tier] - WATCHOUT_TIER_RANK[b.tier]);
+    const activeLessons = woLoadLessons(root).items.filter(ls => ls.enabled);
+    const metricAlerts = woComputeWeeklyMetrics(root, outline, today, day).alerts;
+
+    const lines = [];
+    if (consumedBrief) {
+      const hint = consumedBrief.opening_hint ? `（提示：${woClip(consumedBrief.opening_hint, 36)}）` : '';
+      lines.push(`本次通话目的：${woClip(consumedBrief.purpose, 110)}${hint}`);
+    }
+    if (mode.current !== 'normal') {
+      const label = mode.current === 'quiet' ? '安静模式' : '睡眠模式';
+      const untilText = mode.until ? `（至 ${mode.until.slice(11, 16)}）` : '';
+      lines.push(`当前模式：${label}${untilText}`);
+    }
+    if (metricAlerts.length) {
+      const text = metricAlerts.slice(0, 2).map(a => woClip(a.summary, 42)).join('；')
+        + (metricAlerts.length > 2 ? ` 等${metricAlerts.length}项` : '');
+      lines.push('指标预警：' + woClip(text, 96));
+    }
+    if (dueOutline.length) {
+      const text = dueOutline.slice(0, 4).map(i => `[${i.tier}${i.due_state === 'overdue' ? '逾时' : ''}]${i.time ? i.time + ' ' : ''}${woClip(i.title, 24)}`).join('；')
+        + (dueOutline.length > 4 ? ` 等${dueOutline.length}项` : '');
+      lines.push('到点主线：' + woClip(text, 110));
+    }
+    if (pendingItems.length) {
+      const text = pendingItems.slice(0, 4).map(i => `${woClip(i.title, 24)}${i.trigger_event ? '(' + woClip(i.trigger_event, 12) + ')' : ''}`).join('；')
+        + (pendingItems.length > 4 ? ` 等${pendingItems.length}项` : '');
+      lines.push('待跟进：' + woClip(text, 90));
+    }
+    if (activeLessons.length) {
+      const text = activeLessons.slice(0, 4).map(ls => `${woClip(ls.trigger, 16)}→${woClip(ls.advice, 22)}`).join('；')
+        + (activeLessons.length > 4 ? ` 等${activeLessons.length}条` : '');
+      lines.push('情境教训：' + woClip(text, 100));
+    }
+    if (!lines.length) lines.push('今日主线正常，暂无到点事项或待跟进。');
+
+    return {
+      date: today,
+      mode: mode.current,
+      ...(mode.current !== 'normal' ? {mode_until: mode.until, mode_note: mode.note} : {}),
+      call_purpose: consumedBrief ? {
+        id: consumedBrief.id,
+        purpose: consumedBrief.purpose,
+        checklist_ids: consumedBrief.checklist_ids,
+        opening_hint: consumedBrief.opening_hint,
+      } : null,
+      due_outline: dueOutline.map(i => ({id: i.id, title: i.title, tier: i.tier, time: i.time, due_state: i.due_state})),
+      pending_items: pendingItems.map(i => ({id: i.id, title: i.title, kind: i.kind, tier: i.tier, due_state: i.due_state, trigger_event: i.trigger_event, due_at: i.due_at})),
+      metric_alerts: metricAlerts,
+      lessons_index: activeLessons.map(ls => `${woClip(ls.trigger, 24)}→${woClip(ls.advice, 36)}`),
+      summary: woCapBlock(lines.join('\n'), WATCHOUT_LIMITS.contextChars),
+    };
+  }
+
+  function dueNudge() {
+    const t = now(), today = watchoutDayOf(t);
+    const day = woLoadDay(root, today);
+    const mode = woProjectMode(day.mode, t);
+    if (mode.current !== 'normal') return null;
+    const outline = woLoadOutline(root);
+    const state = woLoadState(root);
+    const dueAbOutline = woProjectOutline(outline, day, {date: today, today, nowMs: t, state})
+      .filter(i => (i.tier === 'A' || i.tier === 'B') && (i.due_state === 'due' || i.due_state === 'overdue'));
+    const dueTemp = woProjectItems(day.items, t)
+      .filter(i => i.status === 'pending' && (i.due_state === 'due' || i.due_state === 'overdue'));
+    const candidates = [
+      ...dueAbOutline.map(i => ({tier: i.tier, overdue: i.due_state === 'overdue', label: `${i.time ? i.time + ' ' : ''}${woClip(i.title, 26)}`})),
+      ...dueTemp.map(i => ({tier: i.tier, overdue: i.due_state === 'overdue', label: woClip(i.title, 26)})),
+    ].sort((a, b) => WATCHOUT_TIER_RANK[a.tier] - WATCHOUT_TIER_RANK[b.tier] || (a.overdue === b.overdue ? 0 : a.overdue ? -1 : 1));
+    if (!candidates.length) return null;
+    const top = candidates.slice(0, 2).map(c => `[${c.tier}${c.overdue ? '/逾时' : ''}]${c.label}`).join('；');
+    const more = candidates.length > 2 ? ` 等${candidates.length}项` : '';
+    return woClip(`到点事项请自然提醒用户：${top}${more}（完成后可用 watchout_item 打卡或推迟）。`, WATCHOUT_LIMITS.nudgeChars);
+  }
+
+  const wrap = fn => async input => { try { return fn(input); } catch (error) { throw mapError(error); } };
+  const handlers = {
+    watchout_today: wrap(input => watchoutToday(input, null)),
+    watchout_item: wrap(watchoutItem),
+    watchout_lesson: wrap(watchoutLesson),
+  };
+  const tools = WATCHOUT_TOOLS.map(tool => ({...tool}));
+  function forFrontend(frontend) {
+    if (typeof frontend !== 'string' || !frontend) throw new Error('invalid_watchout_frontend');
+    return {
+      tools: WATCHOUT_TOOLS.map(tool => ({...tool})),
+      handlers: {
+        watchout_today: wrap(input => watchoutToday(input, frontend)),
+        watchout_item: handlers.watchout_item,
+        watchout_lesson: handlers.watchout_lesson,
+      },
+    };
+  }
+  function attach(frontendHandlers, frontendTools, {frontend} = {}) {
+    const scoped = frontend ? forFrontend(frontend) : {tools: WATCHOUT_TOOLS.map(tool => ({...tool})), handlers};
+    Object.assign(frontendHandlers, scoped.handlers);
+    frontendTools.push(...scoped.tools);
+    const origContext = frontendHandlers.i_context;
+    if (typeof origContext === 'function') {
+      frontendHandlers.i_context = async input => {
+        const result = await origContext(input);
+        if (!woObject(result)) return result;
+        let block = null;
+        try { block = contextBlock({frontend: frontend ?? null}); } catch { block = {error: 'watchout_unavailable'}; }
+        return {...result, today_watchout: block};
+      };
+    }
+    const origChatTurn = frontendHandlers.i_chat_turn;
+    if (typeof origChatTurn === 'function') {
+      frontendHandlers.i_chat_turn = async input => {
+        const result = await origChatTurn(input);
+        if ((input?.phase ?? 'start') !== 'start' || !woObject(result)) return result;
+        let nudge = null;
+        try { nudge = dueNudge(); } catch { nudge = null; }
+        return nudge ? {...result, due_watchout: nudge} : result;
+      };
+    }
+  }
+  return {config, tools, handlers, forFrontend, contextBlock, dueNudge, attach};
+}

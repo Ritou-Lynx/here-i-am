@@ -30,7 +30,7 @@ test('App callback is an exact frozen entry and configuration fails closed', () 
     assert.throws(() => appEnabledFromEnv({ I_REMOTE_MCP_APP_ENABLED: value }), /invalid_app_mode/);
 });
 
-test('App authorization and refresh remain read-only and disabling rejects all stages', t => {
+test('App authorization grants write scope when writeEnabled, preserves read-only refresh tokens, and disabling rejects all stages', t => {
   const dir = mkdtempSync(join(tmpdir(), 'app-oauth-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   setPassphrase(dir, PASSPHRASE);
@@ -42,19 +42,20 @@ test('App authorization and refresh remain read-only and disabling rejects all s
   for (const uris of [[callback, CHATGPT_CALLBACK_URI], [CHATGPT_CALLBACK_URI, callback]])
     assert.equal(register(uris).status, 400);
   const client = register([callback]).body;
-  assert.equal(client.scope, 'i.read');
+  // W1 (12-12): App frontend now participates in writeEnabled scopes for controlled domain write tools.
+  assert.equal(client.scope, 'i.read i.write');
   const { verifier, challenge } = pkcePair();
   const params = { client_id: client.client_id, redirect_uri: callback, response_type: 'code',
     code_challenge: challenge, code_challenge_method: 'S256', scope: 'i.read i.write', passphrase: PASSPHRASE };
-  assert.equal(oauth.validateAuthorizeRequest(params).params.granted_scope, 'i.read');
+  assert.equal(oauth.validateAuthorizeRequest(params).params.granted_scope, 'i.read i.write');
   const code = new URL(oauth.submitPassphrase(params).redirect).searchParams.get('code');
   const pending = new URL(oauth.submitPassphrase(params).redirect).searchParams.get('code');
   const fields = { grant_type: 'authorization_code', client_id: client.client_id,
     redirect_uri: callback, code_verifier: verifier, code };
   const issued = oauth.token(fields);
   assert.equal(issued.status, 200);
-  assert.equal(issued.body.scope, 'i.read');
-  assert.deepEqual(oauth.verifyAccessToken('Bearer ' + issued.body.access_token).scopes, ['i.read']);
+  assert.equal(issued.body.scope, 'i.read i.write');
+  assert.deepEqual(oauth.verifyAccessToken('Bearer ' + issued.body.access_token).scopes, ['i.read', 'i.write']);
   const refresh = { grant_type: 'refresh_token', client_id: client.client_id, refresh_token: issued.body.refresh_token };
   const off = new OAuthServer({ ...config, appEnabled: false });
   assert.equal(off.register({ redirect_uris: [callback] }).status, 400);
@@ -65,8 +66,11 @@ test('App authorization and refresh remain read-only and disabling rejects all s
   assert.equal(off.verifyAccessToken('Bearer ' + issued.body.access_token).error, 'invalid_token');
   const refreshed = oauth.token(refresh);
   assert.equal(refreshed.status, 200);
-  assert.equal(refreshed.body.scope, 'i.read');
-  assert.deepEqual(oauth.verifyAccessToken('Bearer ' + refreshed.body.access_token).scopes, ['i.read']);
+  assert.equal(refreshed.body.scope, 'i.read i.write');
+  assert.deepEqual(oauth.verifyAccessToken('Bearer ' + refreshed.body.access_token).scopes, ['i.read', 'i.write']);
+  // When writeEnabled is false, App stays strictly read-only.
+  const readOnlyOauth = new OAuthServer({ ...config, writeEnabled: false });
+  assert.deepEqual(readOnlyOauth.verifyAccessToken('Bearer ' + refreshed.body.access_token).scopes, ['i.read']);
 });
 
 test('App diagnostics classify callback without exposing its shape or text', () => {
@@ -81,12 +85,16 @@ test('App diagnostics classify callback without exposing its shape or text', () 
   assert.ok(!JSON.stringify(records).includes(callback));
 });
 
-test('App HTTP OAuth routes only enabled read tools and refreshes', async t => {
+test('App HTTP OAuth routes approved domain read/write tools while blocking chat and planner tools', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'app-http-'));
   setPassphrase(dir, PASSPHRASE);
   const records = [];
-  const domainTools = { tools: ['food_day', 'food_log', 'week_get'].map(name => ({ name, inputSchema: { type: 'object' } })),
-    handlers: { food_day: async () => ({ synthetic: 'food' }), food_log: async () => assert.fail('write handler'),
+  const domainTools = { tools: [
+    { name: 'food_day', requiredScope: 'i.read', inputSchema: { type: 'object' } },
+    { name: 'food_log', requiredScope: 'i.write', inputSchema: { type: 'object' } },
+    { name: 'week_get', requiredScope: 'i.read', inputSchema: { type: 'object' } },
+  ],
+    handlers: { food_day: async () => ({ synthetic: 'food' }), food_log: async () => ({ synthetic: 'logged' }),
       week_get: async () => assert.fail('unrelated handler') } };
   const app = createApp({ stateDir: dir, publicUrl: PUBLIC_URL, domainTools,
     getReadModel: async () => createFakeReadModel(), diagnostic: record => records.push(record) });
@@ -108,20 +116,21 @@ test('App HTTP OAuth routes only enabled read tools and refreshes', async t => {
   const token = await postToken(base, { grant_type: 'authorization_code', client_id: client.client_id,
     redirect_uri: callback, code, code_verifier: verifier, resource: PUBLIC_URL + '/mcp' });
   assert.equal(token.status, 200);
-  assert.equal(token.body.scope, 'i.read');
+  assert.equal(token.body.scope, 'i.read i.write');
   const session = await initSession(base, token.body.access_token);
   const rpc = (method, params) => mcpPost(base, token.body.access_token,
     { jsonrpc: '2.0', id: 2, method, params }, { sessionId: session.sessionId });
   const listed = await rpc('tools/list');
-  assert.deepEqual(listed.body.result.tools.map(tool => tool.name), ['food_day']);
+  assert.deepEqual(listed.body.result.tools.map(tool => tool.name), ['food_day', 'food_log']);
   assert.equal((await rpc('tools/call', { name: 'food_day', arguments: {} })).body.result.isError, false);
+  assert.equal((await rpc('tools/call', { name: 'food_log', arguments: {} })).body.result.isError, false);
   for (const name of ['i_context', 'i_recall', 'i_chat_turn', 'i_remember', 'capture_add', 'week_get',
-    'day_get', 'food_log', 'expense_log', 'life_todo', 'life_profile', 'study_result']) {
+    'day_get', 'study_result']) {
     assert.match((await rpc('tools/call', { name, arguments: {} })).body.error.message, /Unknown tool/);
   }
   const refreshed = await postToken(base, { grant_type: 'refresh_token', client_id: client.client_id, refresh_token: token.body.refresh_token });
   assert.equal(refreshed.status, 200);
-  assert.equal(refreshed.body.scope, 'i.read');
+  assert.equal(refreshed.body.scope, 'i.read i.write');
   assert.ok(records.some(record => record.callback_class === 'here_i_am_app'));
   assert.ok(records.filter(record => record.callback_class === 'here_i_am_app').every(record => !Object.hasOwn(record, 'callback_shapes')));
   assert.ok(!JSON.stringify(records).includes(callback));

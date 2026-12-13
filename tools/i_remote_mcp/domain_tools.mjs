@@ -3,6 +3,8 @@ import { PERSONAL_SCHEMAS, effectiveDisposition } from '../i_core/personal_data_
 import { StudyInputError, STUDY_TOOLS, createStudyTools, loadStudyConfig } from './study_tools.mjs';
 import { HeartRateInputError, HEART_RATE_TOOLS, createHeartRateStore, createHeartRateTools, loadHeartRateConfig } from './heart_rate.mjs';
 import { LifeDigestInputError, createLifeDigest } from './life_digest.mjs';
+import { NotesDiaryInputError, NOTES_DIARY_TOOLS, createNotesDiaryTools, loadNotesDiaryConfig } from './notes_diary_tools.mjs';
+import { WatchoutInputError, WATCHOUT_TOOLS, createWatchoutTools } from './watchout_tools.mjs';
 
 export class DomainToolInputError extends Error {}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -180,8 +182,8 @@ const foodItemSchema = shape({
 const foodEntrySchema = {...shape({eaten_at:{type:'string'},meal:{type:'string',enum:['breakfast','lunch','dinner','snack','drink']},title:{type:'string',minLength:1,maxLength:200},
   note:{type:'string',maxLength:2000},input_kind:{type:'string',enum:['photo','text','mixed','app']},items:{type:'array',minItems:1,maxItems:40,items:foodItemSchema}}),required:['eaten_at','meal','title','input_kind','items']};
 export const FOOD_TOOLS = Object.freeze([
-  {name:'food_log',requiredScope:'i.write',description:foodInstructions+' action 为 add/update/void。新意图用新 UUID op_id，重试保留原参数。update/void 必须提供 base_revision；void 仅撤销该条。',inputSchema:{type:'object',properties:{
-    action:{type:'string',enum:['add','update','void']},op_id:idSchema,id:idSchema,base_revision:{type:'integer',minimum:1},entry:foodEntrySchema},required:['action','op_id','id'],additionalProperties:false},
+  {name:'food_log',requiredScope:'i.write',description:foodInstructions+' action 为 add/update/void/update_latest/void_latest。新意图用新 UUID op_id，重试保留原参数。update/void 必须提供 id 与 base_revision；用户随口说“刚才那条记错了，删掉/改一下”时可用 void_latest 或 update_latest 自动定位当日最新一条（无需传 id 与 base_revision）；void 仅撤销该条。',inputSchema:{type:'object',properties:{
+    action:{type:'string',enum:['add','update','void','update_latest','void_latest']},op_id:idSchema,id:idSchema,base_revision:{type:'integer',minimum:1},date:{type:'string',format:'date',description:'YYYY-MM-DD，仅 update_latest / void_latest 可选（默认按 04:00 日界算今天）。'},entry:foodEntrySchema},required:['action','op_id'],additionalProperties:false},
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
   {name:'food_day',requiredScope:'i.read',description:'读取指定日或按配置时区本地 04:00 日界的今天，返回未撤销条目及累计。'+foodInstructions,inputSchema:{type:'object',properties:{date:{type:'string',pattern:'^\\d{4}-\\d{2}-\\d{2}$'}},additionalProperties:false},
     annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
@@ -251,17 +253,27 @@ export function createFoodTools({client,scopes,timeZone='Asia/Shanghai',now=()=>
     },
     async food_log(args={}) {
       if(object(args)&&Object.keys(args).some(key=>!Object.hasOwn(FOOD_TOOLS[0].inputSchema.properties,key)))fail('food_field_not_allowed');
-      checkArgs(args,Object.keys(FOOD_TOOLS[0].inputSchema.properties),['action','op_id','id']);
-      if(!['add','update','void'].includes(args.action))fail('invalid_action');
-      if(!foodUuid(args.op_id)||!foodUuid(args.id)||args.op_id===args.id)fail('invalid_id');
+      checkArgs(args,Object.keys(FOOD_TOOLS[0].inputSchema.properties),['action','op_id']);
+      if(!['add','update','void','update_latest','void_latest'].includes(args.action))fail('invalid_action');
+      const isLatest=args.action==='update_latest'||args.action==='void_latest';
+      const isVoid=args.action==='void'||args.action==='void_latest';
+      if(!foodUuid(args.op_id))fail('invalid_id');
+      if(isLatest) {
+        if(args.id!==undefined||args.base_revision!==undefined)fail('invalid_request');
+        if(args.date!==undefined&&!foodDate(args.date))fail('invalid_food_date');
+      } else {
+        if(!Object.hasOwn(args,'id'))fail('invalid_request');
+        if(!foodUuid(args.id)||args.op_id===args.id)fail('invalid_id');
+        if(args.date!==undefined)fail('invalid_request');
+        if(args.action==='add'&&args.base_revision!==undefined||args.action!=='add'&&(!Number.isSafeInteger(args.base_revision)||args.base_revision<1))fail('invalid_base');
+      }
       const kind=args.action==='add'?'create':'patch';
       if(!has(kind)||!has('read'))return {error:{code:'scope_forbidden',retryable:false},http_status:403};
-      if(args.action==='add'&&args.base_revision!==undefined||args.action!=='add'&&(!Number.isSafeInteger(args.base_revision)||args.base_revision<1))fail('invalid_base');
-      if(args.action==='void'&&args.entry!==undefined)fail('invalid_request');
-      if(args.action!=='void')checkFoodEntry(args.entry);
-      const data=args.action==='void'?{voided:true}:{...structuredClone(args.entry),note:args.entry.note??'',local_date:localDate(args.entry.eaten_at),totals:foodSum(args.entry.items),user_corrected:false,voided:false};
-      const intent={op_id:args.op_id,id:args.id,base_revision:args.action==='add'?0:args.base_revision,kind,actor:'agent_inferred',...(kind==='create'?{data,provenance:{source:'food_log',source_refs:[],import_batch_id:null}}:{patch:data})};
-      const fingerprint=JSON.stringify(intent);let cached=intents.get(args.op_id);
+      if(isVoid&&args.entry!==undefined)fail('invalid_request');
+      if(!isVoid)checkFoodEntry(args.entry);
+      const data=isVoid?{voided:true}:{...structuredClone(args.entry),note:args.entry.note??'',local_date:localDate(args.entry.eaten_at),totals:foodSum(args.entry.items),user_corrected:false,voided:false};
+      const fingerprint=JSON.stringify([args.action,isLatest?(args.date??null):args.id,args.base_revision??0,data]);
+      let cached=intents.get(args.op_id);
       if(cached&&cached.fingerprint!==fingerprint)fail('idempotency_conflict');
       if(!cached) {
         if(client.operation) {
@@ -269,13 +281,22 @@ export function createFoodTools({client,scopes,timeZone='Asia/Shanghai',now=()=>
           if(prior.http_status===200)fail('food_retry_state_unavailable');
           if(prior.http_status!==404)fail(prior.error?.code??'core_unavailable');
         }
-        const stamp=now();cached={fingerprint,created_at:new Date(stamp).toISOString(),expires_at:new Date(stamp+60*86400000).toISOString()};
+        const stamp=now();
+        let targetId=args.id,targetBase=args.action==='add'?0:args.base_revision;
+        if(isLatest) {
+          const current=await day(args.date??localDate(stamp));
+          const latest=current.entries[current.entries.length-1];
+          if(!latest)fail('food_latest_not_found');
+          targetId=latest.id;targetBase=latest.revision;
+        }
+        cached={fingerprint,targetId,targetBase,created_at:new Date(stamp).toISOString(),expires_at:new Date(stamp+60*86400000).toISOString()};
         if(intents.size>=1024)intents.delete(intents.keys().next().value);
         intents.set(args.op_id,cached);
       }
+      const intent={op_id:args.op_id,id:cached.targetId,base_revision:cached.targetBase,kind,actor:'agent_inferred',...(kind==='create'?{data,provenance:{source:'food_log',source_refs:[],import_batch_id:null}}:{patch:data})};
       const result=await client.submit('food_entries',{...intent,created_at:cached.created_at,expires_at:cached.expires_at});
       if(!['accepted','duplicate'].includes(result.outcome))return result;
-      const record=result.record??(await client.record('food_entries',args.id)).record;
+      const record=result.record??(await client.record('food_entries',cached.targetId)).record;
       if(!record?.data)fail('food_record_unavailable');
       const snapshot=await day(record.data.local_date);
       return {id:record.id,revision:record.revision,local_date:record.data.local_date,totals:record.data.totals,day_totals:snapshot.day_totals};
@@ -284,7 +305,7 @@ export function createFoodTools({client,scopes,timeZone='Asia/Shanghai',now=()=>
   return {tools,handlers:Object.fromEntries(tools.map(tool=>[tool.name,handlers[tool.name]]))};
 }
 
-// ST1: study tools exist only when <stateDir>/study.json is present, for Claude, ChatGPT and (G1, 11-05) Gemini.
+// ST1: study tools exist only when <stateDir>/study.json is present, for Claude, ChatGPT, (G1, 11-05) Gemini and (W1, 12-12) Sesame.
 export { STUDY_TOOLS };
 export function createStudyDomainTools({stateDir, now = () => Date.now()}) {
   const config = loadStudyConfig(stateDir);
@@ -296,7 +317,7 @@ export function createStudyDomainTools({stateDir, now = () => Date.now()}) {
       catch (error) { if (error instanceof StudyInputError) throw new DomainToolInputError(error.message); throw error; }
     }]))};
   };
-  return {claude_web:wrap('claude_web'), chatgpt_web:wrap('chatgpt_web'), gemini_web:wrap('gemini_web')};
+  return {claude_web:wrap('claude_web'), chatgpt_web:wrap('chatgpt_web'), gemini_web:wrap('gemini_web'), sesame:wrap('sesame')};
 }
 
 // HR1: heart_rate exists only when <stateDir>/heart_rate.json is present (Claude, ChatGPT, Antigravity, Sesame).
@@ -316,6 +337,24 @@ export function createHeartRateDomainTools({stateDir, now = () => Date.now()}) {
 // M1: life_digest / life_todo over the home digest directory, plus the i_chat_turn snapshot hook (attach).
 export function createLifeDigestDomainTools({stateDir, now = () => Date.now()}) {
   return createLifeDigest({stateDir, now, mapError:error => error instanceof LifeDigestInputError ? new DomainToolInputError(error.message) : error});
+}
+
+// W1: Feishu diary append/undo over closed lark-cli invocations, enabled when <stateDir>/notes_diary.json exists.
+export { NOTES_DIARY_TOOLS };
+export function createNotesDiaryDomainTools({stateDir, now = () => Date.now(), runCli} = {}) {
+  const config = loadNotesDiaryConfig(stateDir);
+  if (!config) return null;
+  const {tools, handlers} = createNotesDiaryTools({config, stateDir, now, runCli});
+  return {config, tools, handlers:Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, async args => {
+    try { return await handler(args); }
+    catch (error) { if (error instanceof NotesDiaryInputError) throw new DomainToolInputError(error.message); throw error; }
+  }]))};
+}
+
+// W1: Watch-out daily outline, follow-ups, lessons, call briefs and hot-injection hooks, enabled by <stateDir>/watchout.json.
+export { WATCHOUT_TOOLS };
+export function createWatchoutDomainTools({stateDir, now = () => Date.now()} = {}) {
+  return createWatchoutTools({stateDir, now, mapError:error => error instanceof WatchoutInputError ? new DomainToolInputError(error.message) : error});
 }
 
 export const CORE_REMEMBER_TOOL = {

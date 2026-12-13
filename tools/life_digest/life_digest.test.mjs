@@ -627,3 +627,82 @@ test('M3 generator: profile stage, inbox flush on failure, auto mode at 06:00, a
   await assert.rejects(main(['--config', configPath, '--stage', 'profile', '--date', '2026-12-01']), /usage/);
   await assert.rejects(main(['--config', configPath, '--stage', 'profile', '--period', '2026-13']), /usage/);
 });
+
+test('retrospective diary attribution rules in buildDayPrompt and buildWeekPrompt, and mergeTodos add -> edit -> done -> reopen replay', () => {
+  const dayPrompt = lib.buildDayPrompt({
+    date: '2026-12-12',
+    kind: 'final',
+    nowIso: '2026-12-13T04:30:00+08:00',
+    chat: { text: '' },
+    notes: { status: 'ok', text: '[notes:doc1212] 《2026-12-12 日记》\n### 09:20 [补记 2026-12-11]\n昨晚去游泳。' },
+    food: { status: 'ok', text: '' },
+    heart: { text: '' },
+    todos: [],
+    triggers: [],
+  });
+  assert.match(dayPrompt, /2026-12-11/);
+  assert.match(dayPrompt, /17:00/);
+  assert.match(dayPrompt, /补记昨日（2026-12-11）/);
+  assert.match(dayPrompt, /严禁写成 2026-12-12 当天发生/);
+  assert.match(dayPrompt, /\[补记 2026-12-11\]/);
+
+  const weekPrompt = lib.buildWeekPrompt({
+    week: '2026-W50',
+    days: [
+      {
+        date: '2026-12-12',
+        stage: 'final',
+        day: {
+          headline: '周五推进工作（含昨夜补记游泳）',
+          your_day: [{ text: '补记昨日（2026-12-11）晚：下班后去游泳一千米' }],
+          us: [],
+          anomalies: [],
+        },
+      },
+    ],
+    todos: [],
+  });
+  assert.match(weekPrompt, /补记昨日（YYYY-MM-DD）/);
+  assert.match(weekPrompt, /真实发生日/);
+  assert.match(weekPrompt, /避免与前一日摘要已有内容重复计数/);
+
+  // mergeTodos replays add -> edit -> done -> reopen accurately and stays consistent with live view
+  let state = lib.emptyTodos();
+  const baseRes = lib.mergeTodos(state, {
+    date: '2026-12-11',
+    nowIso: '2026-12-11T19:30:00+08:00',
+    newTodos: [{ text: '买猫砂', quote: '记得买猫砂', source: 'chat:m1' }],
+  });
+  state = baseRes.state;
+  const existingId = state.items[0].id;
+
+  const replayed = lib.mergeTodos(state, {
+    date: '2026-12-12',
+    nowIso: '2026-12-13T04:30:00+08:00',
+    inbox: [
+      { id: 'td_added00001', action: 'add', text: '取快递买电池', first_seen: '2026-12-12', at: '2026-12-12T10:00:00Z' },
+      { id: 'td_added00001', action: 'edit', text: '取快递买五号电池', at: '2026-12-12T10:05:00Z' },
+      { id: 'td_added00001', action: 'done', at: '2026-12-12T12:00:00Z' },
+      { id: 'td_added00001', action: 'reopen', at: '2026-12-12T12:10:00Z' },
+      { id: existingId, action: 'drop', at: '2026-12-12T13:00:00Z' },
+      { id: existingId, action: 'reopen', at: '2026-12-12T13:05:00Z' },
+      { id: existingId, action: 'edit', text: '买两袋豆腐猫砂', at: '2026-12-12T13:06:00Z' },
+    ],
+    newTodos: [{ text: '取快递买五号电池。', quote: 'dup', source: 'chat:m2' }],
+  });
+
+  assert.deepEqual(replayed.changed, { done: [], dropped: [], added: ['td_added00001'] });
+  const addedItem = replayed.state.items.find(i => i.id === 'td_added00001');
+  assert.equal(addedItem.status, 'open');
+  assert.equal(addedItem.text, '取快递买五号电池');
+  assert.equal(addedItem.first_seen, '2026-12-12');
+  assert.equal('closed_at' in addedItem, false);
+  assert.equal('closed_by' in addedItem, false);
+
+  const reopenedExisting = replayed.state.items.find(i => i.id === existingId);
+  assert.equal(reopenedExisting.status, 'open');
+  assert.equal(reopenedExisting.text, '买两袋豆腐猫砂');
+  assert.equal('closed_at' in reopenedExisting, false);
+  assert.equal('closed_by' in reopenedExisting, false);
+  assert.equal(replayed.state.items.length, 2, 'reopened inbox todo must dedupe matching model newTodos');
+});

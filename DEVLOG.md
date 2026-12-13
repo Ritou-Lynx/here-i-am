@@ -1,3 +1,12 @@
+## 2026-12-13 随身林埃（Watch-out）定稿与 M1 MCP 读写删改闭环上线（PR #129）
+- 需求与路线图定稿：修订 `WATCHOUT_COMPANION_PRD.md` 与 `WATCHOUT_COMPANION_ROADMAP.md`，重排为 M1（MCP 闭环先行）→ M2（三档自适应提醒 + 有线/无耳机路由 + 包名白名单情境触发 + 线控随口记）→ M3（“宝贝/宝贝宝贝”本地唤醒词）→ M4（常驻通话旁路督导与外部编排）；心率臂带与床头哨兵降为纯可选挂件。
+- 飞书日记写入、自动建档与删改闭环：新增 `notes_diary_tools.mjs`（`notes_append`，严格限定在日记文件夹内：04:00 日界追加并即时同步镜像，无当日日记时经 `folder_list` 防重后按“YYYY 年 M 月 D 日”自动新建，经 `docs +fetch --detail with-ids` 顶层 XML 块追踪实现跨前端共享 `undo_last`、支持 `delete_content` 按块/小节/短语删除其他内容及 `delete_doc` 将整篇日记移入飞书回收站、禁 `overwrite`）；支持 `event_date` 标记 `[补记 YYYY-MM-DD]`，并在 `notes_*` 与 `life_digest` 生成规则中按实际发生日归属。
+- 主线大纲 v1 与撤改闭环：新增 `watchout_tools.mjs`（`W/N/B` 动态锚点与 `wake` 平移、`days` 星期排期、`set_stage` 跨日进阶、`log_metric` 指标累加与周日 7 日均值/连续超阈值预警、临时跟进与情境教训增删改撤、一次性通话简报及 `i_context`/`i_chat_turn` 热注入）；`life_todo` 补齐 `add/edit/reopen/undo_last`；`expense_log`/`food_log` 新增 `update_latest/void_latest`；Schema 移除可选联合类型并容忍 Sesame 空串占位参数。
+- 多端权限、App 路由与候选：向 Sesame 开放全套读写工具；Core `expense_entries` 原地保留水位扩至 6 前端；手机端新增受控写入网关 `i_action`，打通文字侧提示词与 GPT-Live 语音通话前后台委托写入、MCP `HTTP 404` 会话自动重连及旧只读授权中文提示；`chatgpt_candidate.mjs` 新增 `WATCHOUT_M1_PATCHES`（server 候选 `36a82e4c`，oauth `ac7106c4`）。
+- 验证与生产部署：备用机生产（`HereIAm-RestoredServices`）已完成 Core 6 前端升级、`watchout.json` / `notes_diary.json` 与 `life_digest` 上线并实测通过飞书日记读写与撤回；已按用户确认开放跨端共享撤回及日记内其他内容删除/整篇移入回收站权限（新候选 `36a82e4c`），并授权合入 `v3-lab`。
+
+---
+
 ## 2026-12-12 CI 自检：两个红 job 都不是本轮语音改动引入，已在任务分支做最小修复
 - 触发：`v3-lab` 推到 `58341e26` 后 CI run `48834846005` 结论 failure，`Flutter whiteboard + workbench (Linux)` 与 `Windows build + whiteboard integration` 两个 job 红。
 - 判定：`fe05b900..HEAD` 的 6 个提交没有触碰白板 / 工作台 / 桌面 / 验收任何路径，也没碰 Windows 文件锁测试文件——失败不在本轮改动范围。

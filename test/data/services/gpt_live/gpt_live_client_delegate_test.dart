@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dart_agent_core/dart_agent_core.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:memex/agent/built_in_tools/i_mcp_action_tool.dart';
 import 'package:memex/agent/built_in_tools/i_mcp_query_tool.dart';
 import 'package:memex/agent/mcp/mcp_protocol.dart';
 import 'package:memex/data/services/gpt_live/gpt_live_call.dart';
@@ -276,6 +277,67 @@ void main() {
 
       expect(result, isEmpty);
       expect(loaderCalled, isFalse);
+    });
+
+    test('支持语音后台调用 i_action 写入飞书日记并返回口语确认', () async {
+      final fakeIMcp = _FakeIMcpQueryService(
+        connected: true,
+        responses: {
+          'notes_append':
+              '{"action":"append","title":"2026 年 12 月 13 日","created_doc":true,"undoable":true}',
+        },
+      );
+      final fakeLlm = _ScriptedLLMClient([
+        ModelMessage(
+          model: 'fake-chat',
+          functionCalls: [
+            FunctionCall(
+              id: 'act_1',
+              name: 'i_action',
+              arguments: jsonEncode({
+                'tool': 'notes_append',
+                'arguments': {
+                  'action': 'append',
+                  'text': '下午出门买咖啡，顺路走了二十分钟。',
+                },
+              }),
+            ),
+          ],
+        ),
+        ModelMessage(
+          model: 'fake-chat',
+          textOutput: '已经帮你新建了今天的飞书日记，把刚才出门买咖啡散步那段记进去啦。',
+        ),
+      ]);
+
+      final delegate = GptLiveClientDelegate(
+        loadLlmResources: () async => (
+          client: fakeLlm,
+          modelConfig: ModelConfig(model: 'fake-chat'),
+        ),
+        toolsBuilder: () => [
+          buildIMcpQueryTool(service: fakeIMcp),
+          buildIMcpActionTool(service: fakeIMcp),
+        ],
+      );
+
+      final prompt = GptLiveClientDelegate.buildSystemPrompt(
+        now: DateTime(2026, 12, 13, 15, 10),
+      );
+      expect(prompt, contains('i_action'));
+      expect(prompt, contains('notes_append'));
+
+      final result = await delegate.handle(
+        recentTurns: [turn(true, '帮我往今天日记里记一句，下午出门买咖啡顺路走了二十分钟')],
+        now: DateTime(2026, 12, 13, 15, 10),
+      );
+
+      expect(fakeIMcp.calls, ['notes_append']);
+      expect(fakeIMcp.lastArguments, {
+        'action': 'append',
+        'text': '下午出门买咖啡，顺路走了二十分钟。',
+      });
+      expect(result, '已经帮你新建了今天的飞书日记，把刚才出门买咖啡散步那段记进去啦。');
     });
   });
 

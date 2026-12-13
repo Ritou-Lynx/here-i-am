@@ -185,9 +185,9 @@ test('N2 candidate inlines notes_tools.mjs verbatim with node-only imports', () 
   assert.deepEqual(imports, ['node:fs', 'node:path']);
 });
 
-test('N2 four frontends list and call the notes tools; Sesame gets none', {timeout: 90000}, async t => {
+test('N2 five frontends (including Sesame in W1) list and call the notes tools', {timeout: 90000}, async t => {
   const state = mcpState(t, fixture(t));
-  for (const frontend of ['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity']) {
+  for (const frontend of ['claude_web', 'chatgpt_web', 'gemini_web', 'antigravity', 'sesame']) {
     const app = await start(t, state, frontend);
     const listed = (await app.rpc('tools/list')).result.tools;
     for (const tool of NOTES_TOOLS) {
@@ -203,8 +203,6 @@ test('N2 four frontends list and call the notes tools; Sesame gets none', {timeo
     const missing = await app.call('notes_read', {token: 'docNope'});
     assert.equal(missing.isError, true); assert.equal(missing.structuredContent.error.code, 'notes_doc_not_found');
   }
-  const sesame = await start(t, state, 'sesame');
-  assert.equal((await sesame.rpc('tools/list')).result.tools.some(tool => tool.name.startsWith('notes_')), false);
 });
 
 test('N2 tools are off without notes.json and a malformed notes.json fails startup', {timeout: 60000}, async t => {
@@ -215,7 +213,7 @@ test('N2 tools are off without notes.json and a malformed notes.json fails start
   }
 });
 
-test('A1 candidate app exposes exactly ten read tools while other frontend lists remain unchanged', {timeout: 90000}, async t => {
+test('A1 + W1 candidate app exposes approved read and domain write tools while blocking chat/planner tools, and Sesame gets full tools', {timeout: 90000}, async t => {
   const state = mcpState(t, fixture(t));
   const config = (name, value) => writeFileSync(join(state, name + '.json'), JSON.stringify(value));
   config('study', {format:'study-v1', study_dir:state});
@@ -241,7 +239,7 @@ test('A1 candidate app exposes exactly ten read tools while other frontend lists
     const response = await mcpPost(base, token.body.access_token, {jsonrpc:'2.0', id:2, method:'tools/list'}, {sessionId});
     assert.equal(response.status, 200);
     if (redirectUri === 'http://127.0.0.1:47859/hereiam/i-mcp/callback') {
-      for (const name of ['i_context','i_recall','i_chat_turn','i_remember','capture_add','week_get','day_get','food_log','expense_log','life_todo','life_profile','study_result']) {
+      for (const name of ['i_context','i_recall','i_chat_turn','i_remember','capture_add','week_get','day_get','study_result']) {
         const rejected = await mcpPost(base, token.body.access_token,
           {jsonrpc:'2.0', id:3, method:'tools/call', params:{name, arguments:{}}}, {sessionId});
         assert.match(rejected.body.error.message, /Unknown tool/, name);
@@ -250,10 +248,9 @@ test('A1 candidate app exposes exactly ten read tools while other frontend lists
     return response.body.result.tools.map(tool => tool.name).sort();
   };
   assert.deepEqual(await list('http://127.0.0.1:47859/hereiam/i-mcp/callback'),
-    ['expense_day','food_day','heart_rate','life_digest','notes_read','notes_recent','notes_search','study_progress','study_source','study_today']);
+    ['expense_day','expense_log','food_day','food_log','heart_rate','life_digest','life_profile','life_todo','notes_read','notes_recent','notes_search','study_progress','study_source','study_today']);
   const standard = ['expense_day','expense_log','food_day','food_log','heart_rate','i_context','i_recall','life_digest','life_profile','life_todo','notes_read','notes_recent','notes_search'];
   const withStudy = [...standard, 'study_progress','study_result','study_source','study_today'].sort();
-  const expected = {claude_web:withStudy, chatgpt_web:withStudy, gemini_web:withStudy, antigravity:standard,
-    sesame:['heart_rate','i_context','i_recall','life_digest','life_profile','life_todo']};
+  const expected = {claude_web:withStudy, chatgpt_web:withStudy, gemini_web:withStudy, antigravity:standard, sesame:withStudy};
   for (const frontend of Object.keys(callbacks)) assert.deepEqual(await list(callbacks[frontend]), expected[frontend], frontend);
 });
