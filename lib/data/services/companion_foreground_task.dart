@@ -16,6 +16,7 @@ import 'package:memex/data/services/checkin_service.dart';
 import 'package:memex/data/services/file_system_service.dart';
 import 'package:memex/data/services/notification_service.dart';
 import 'package:memex/data/services/sleep_nudge/sleep_nudge_service.dart';
+import 'package:memex/data/services/watchout/watchout_companion_service.dart';
 import 'package:memex/db/app_database.dart';
 import 'package:memex/domain/models/agent_definitions.dart';
 import 'package:memex/domain/models/llm_config.dart';
@@ -202,6 +203,15 @@ class CompanionTaskHandler extends TaskHandler {
         if (await SleepNudgeService.instance.tick(userId)) return;
       } catch (e) {
         debugPrint('[ForegroundTask] sleep nudge error: ${e.runtimeType}');
+      }
+
+      // ── 随身林埃（Watch-out M2：大纲/缺席检查/40m久坐/包名白名单情境提醒）──
+      try {
+        final dataRoot = await UserStorage.resolveDataRoot(userId);
+        await FileSystemService.init(dataRoot, startAssetServer: false);
+        await WatchoutCompanionService.instance.tick(userId);
+      } catch (e) {
+        debugPrint('[ForegroundTask] watchout tick error: ${e.runtimeType}: $e');
       }
 
       final directCalls = await CheckinService.instance.claimDueCallReminders();

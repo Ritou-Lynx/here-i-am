@@ -16,6 +16,7 @@ import 'package:memex/data/services/notification_service.dart';
 import 'package:memex/data/services/persona_chat_service.dart';
 import 'package:memex/data/services/streaming_tts_player.dart';
 import 'package:memex/data/services/tts_service.dart';
+import 'package:memex/data/services/watchout/watchout_contracts.dart';
 import 'package:memex/db/app_database.dart';
 import 'package:memex/domain/models/agent_definitions.dart';
 import 'package:memex/domain/models/llm_config.dart';
@@ -287,6 +288,7 @@ class BackgroundVoiceSession {
         userMessageId: userMessageId,
         userMessageTime: DateTime.now(),
         voiceMode: true,
+        turnContextReminder: buildBackgroundVoiceTurnReminder(text),
       )) {
         if (serial != _runSerial || !turnIdentity.isCurrent(_activeIdentity)) {
           // Interrupted mid-stream: stop feeding TTS and bail.
@@ -304,6 +306,12 @@ class BackgroundVoiceSession {
       if (reply.isNotEmpty) {
         await PersonaChatService.instance
             .addCharacterMessage(characterId, reply);
+        unawaited(
+          WatchoutRuntimeHooks.notifyVoiceInteraction(
+            userUtterance: text,
+            assistantReply: reply,
+          ).catchError((Object e) => _log.fine('watchout hook error: $e')),
+        );
       }
       if (tts != null) {
         _phase = BackgroundVoicePhase.speaking;
@@ -421,6 +429,18 @@ Uint8List _buildToneWav({
     buf.setInt16(44 + i * 2, samples[i], Endian.little);
   }
   return buf.buffer.asUint8List();
+}
+
+/// Builds an optional ephemeral turn reminder for headset media-button voice
+/// interactions without mutating the persisted user utterance.
+String? buildBackgroundVoiceTurnReminder(String utterance) {
+  if (utterance.trim().isEmpty) return null;
+  return '## HEADSET VOICE QUICK TURN\n'
+      'This utterance came from a background headset media-button press. '
+      'Keep your reply concise (1-2 natural spoken sentences for TTS). '
+      'If the user is logging an expense/diet/note or reporting a state '
+      'change (e.g. sitting down to work, heading out, waking up), invoke the '
+      'matching tool directly without unnecessary follow-up questions.';
 }
 
 void _writeAscii(ByteData buf, int offset, String s) {

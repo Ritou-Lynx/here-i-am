@@ -1,4 +1,6 @@
 import 'package:memex/data/services/heart_rate_upload_sync.dart';
+import 'package:memex/data/services/watchout/watchout_companion_service.dart';
+import 'package:memex/ui/settings/widgets/watchout_settings_page.dart';
 import 'package:memex/data/memory_v3/notes/claude_web_note_feed_service.dart';
 import 'package:memex/data/personal_data_hub/personal_data_hub_runtime_owner.dart';
 import 'package:memex/ui/quick_capture/quick_capture_access_gate.dart';
@@ -307,6 +309,8 @@ void main() async {
   if (!isDesktop) {
     await NotificationService.instance.initialize();
   }
+  WatchoutSettingsPage.defaultControllerFactory ??=
+      () => WatchoutCompanionService.instance;
 
   // Route notification taps into the character's chat screen. Call payloads
   // enter inline voice mode inside chat instead of opening a separate call UI.

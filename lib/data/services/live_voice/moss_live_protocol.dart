@@ -2,32 +2,20 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'live_voice_persona.dart';
+import 'live_voice_provider.dart';
+import 'moss_live_voice.dart';
 
-/// MOSS Live 的 WebSocket 消息。
-///
-/// 连接 `wss://api.mosi.cn/v1/realtime?model=moss-live-1.0`，
-/// 密钥放在握手头 `Authorization: Bearer`。查询参数只带 model。
-/// attach_session 要带 `memory_scope`，session.update 的内容放 `session` 字段；
-/// session.update 里只允许 persona{name, aliases, prompt} 和 instructions。
+/// MOSS Live 实时通话。查询参数只带 model，密钥只放在握手头。
 class MossLiveProtocol {
   MossLiveProtocol._();
-
-  static const model = 'moss-live-1.0';
-
-  /// 官方文档里现在的实时模型是 1.1（语音 + 视频）。通话路径暂时还用 1.0，
-  /// 自检会拿 1.1 试一次：音色字段是不是只有新模型才认。
-  static const modelV11 = 'moss-live-1.1';
 
   static const inputSampleRate = 16000;
   static const outputSampleRate = 48000;
   static const audioTag = 0x00;
 
-  /// [modelId] 为空就用当前在用的模型。查询参数只带 model。
-  static Uri endpoint({String? modelId}) {
-    return Uri.parse('wss://api.mosi.cn/v1/realtime').replace(
-      queryParameters: {'model': modelId ?? model},
-    );
-  }
+  static Uri endpoint() => Uri.parse('wss://api.mosi.cn/v1/realtime').replace(
+        queryParameters: {'model': LiveVoiceProvider.mossLive.modelId},
+      );
 
   static Map<String, String> headers(String apiKey) => {
         'Authorization': 'Bearer $apiKey',
@@ -40,16 +28,21 @@ class MossLiveProtocol {
         'memory_scope': 'session',
       });
 
-  /// 身份和通话规则分两个字段。通话路径不要加 voice_id、tools 或其他键。
-  ///
-  /// 内容放 `session` 字段：自检确认上游已经不接受旧的 `data` 写法，
-  /// 用 `data` 会被回 `invalid_public_request`。
-  ///
-  /// [extraSessionFields] 只给自检用：上游对未知字段是整条拒绝，所以想确认
-  /// 某个字段名认不认，只能把字段名塞进去单独试一次。
+  static String changeVoice(String voiceId) => jsonEncode({
+        'action': 'change_voice',
+        'voice_name': voiceId,
+      });
+
+  static const maxResponseInstructionChars = 4000;
+  static var _eventSeq = 0;
+
+  static String nextEventId() =>
+      'evt_${DateTime.now().millisecondsSinceEpoch}_${++_eventSeq}';
+
+  /// 音色单独协商，session.update 发送身份、通话规则与可选前台工具列表。
   static Map<String, dynamic> sessionUpdate(
     MossPersona persona, {
-    Map<String, dynamic>? extraSessionFields,
+    List<Map<String, dynamic>> tools = const [],
   }) {
     return {
       'action': 'session.update',
@@ -60,9 +53,53 @@ class MossLiveProtocol {
           'prompt': persona.prompt,
         },
         'instructions': persona.instructions,
-        ...?extraSessionFields,
+        if (tools.isNotEmpty) 'tools': tools,
       },
     };
+  }
+
+  /// 第 1 步：把工具执行结果写入对话上下文，等待 `conversation.item.created` 确认。
+  static String functionCallOutput({
+    required String callId,
+    required String output,
+  }) =>
+      jsonEncode({
+        'action': 'conversation.item.create',
+        'item': {
+          'type': 'function_call_output',
+          'call_id': callId,
+          'output': output,
+        },
+      });
+
+  /// 第 2 步：收到对应 `call_id` 的 `conversation.item.created` 后请求续答。
+  /// 官方规范禁止在此与 `speech` / `instructions` / `interrupt` 同用。
+  static String responseCreateCallIds(List<String> callIds) => jsonEncode({
+        'action': 'response.create',
+        'response': {
+          'call_ids': callIds,
+        },
+      });
+
+  /// 主动触发模型开口（催睡开场白、秒表到点提醒、旁路提醒）。
+  static String responseCreateInstructions({
+    required String instructions,
+    bool interrupt = false,
+    String? eventId,
+  }) {
+    final clipped = instructions.length <= maxResponseInstructionChars
+        ? instructions
+        : instructions.substring(0, maxResponseInstructionChars);
+    return jsonEncode({
+      'action': 'response.create',
+      'event_id': (eventId != null && eventId.isNotEmpty)
+          ? eventId
+          : nextEventId(),
+      'response': {
+        'instructions': clipped,
+        'interrupt': interrupt,
+      },
+    });
   }
 
   static String mediaMode() => jsonEncode({
@@ -124,14 +161,46 @@ class MossLiveProtocol {
     if (action is! String || action.isEmpty) return null;
     final data = json['data'];
     final map = data is Map ? data.cast<String, dynamic>() : null;
+    final item = map?['item'] is Map
+        ? (map!['item'] as Map).cast<String, dynamic>()
+        : null;
     return MossLiveServerEvent(
       action: action,
       sessionId: _string(map?['session_id']),
+      voiceId: _string(map?['name']),
       error: _errorText(map?['error'] ?? json['error']),
       text: _string(map?['text']),
       audioContext: MossAudioContext.from(map),
       playedReason: _string(map?['reason']),
+      callId: _string(map?['call_id']),
+      functionCalls: _parseFunctionCalls(action, map),
+      createdItemType: _string(item?['type']),
+      createdItemCallId: _string(item?['call_id']),
     );
+  }
+
+  static List<MossFunctionCall> _parseFunctionCalls(
+    String action,
+    Map<String, dynamic>? data,
+  ) {
+    if (data == null) return const [];
+    if (action == 'response.function_call_arguments.done') {
+      final call = MossFunctionCall.fromMap(data);
+      return call == null ? const [] : [call];
+    }
+    if (action != 'response.done') return const [];
+    final response = data['response'];
+    if (response is! Map) return const [];
+    final output = response['output'];
+    if (output is! List) return const [];
+    final calls = <MossFunctionCall>[];
+    for (final entry in output) {
+      if (entry is Map && entry['type'] == 'function_call') {
+        final call = MossFunctionCall.fromMap(entry.cast<String, dynamic>());
+        if (call != null) calls.add(call);
+      }
+    }
+    return calls;
   }
 
   static String? _string(Object? value) {
@@ -180,22 +249,84 @@ class MossAudioContext {
   }
 }
 
+class MossFunctionCall {
+  const MossFunctionCall({
+    required this.callId,
+    required this.name,
+    required this.argumentsJson,
+    this.taskId,
+    this.revision,
+    this.executionMode,
+  });
+
+  final String callId;
+  final String name;
+  final String argumentsJson;
+  final String? taskId;
+  final int? revision;
+  final String? executionMode;
+
+  static MossFunctionCall? fromMap(Map<String, dynamic>? map) {
+    if (map == null) return null;
+    final callId = map['call_id'];
+    final name = map['name'];
+    if (callId is! String || callId.trim().isEmpty) return null;
+    if (name is! String || name.trim().isEmpty) return null;
+    final rawArgs = map['arguments'];
+    final String argumentsJson;
+    if (rawArgs is String) {
+      argumentsJson = rawArgs;
+    } else if (rawArgs is Map) {
+      argumentsJson = jsonEncode(rawArgs);
+    } else {
+      argumentsJson = '{}';
+    }
+    final taskId = map['task_id'];
+    final revision = map['revision'];
+    final executionMode = map['execution_mode'];
+    return MossFunctionCall(
+      callId: callId.trim(),
+      name: name.trim(),
+      argumentsJson: argumentsJson,
+      taskId: taskId is String && taskId.trim().isNotEmpty
+          ? taskId.trim()
+          : null,
+      revision: revision is int
+          ? revision
+          : (revision is num ? revision.toInt() : null),
+      executionMode: executionMode is String && executionMode.trim().isNotEmpty
+          ? executionMode.trim()
+          : null,
+    );
+  }
+}
+
 class MossLiveServerEvent {
   const MossLiveServerEvent({
     required this.action,
     this.sessionId,
+    this.voiceId,
     this.error,
     this.text,
     this.audioContext,
     this.playedReason,
+    this.callId,
+    this.functionCalls = const [],
+    this.createdItemType,
+    this.createdItemCallId,
   });
 
   final String action;
   final String? sessionId;
+  final String? voiceId;
   final String? error;
   final String? text;
   final MossAudioContext? audioContext;
   final String? playedReason;
+  final String? callId;
+  final List<MossFunctionCall> functionCalls;
+  final String? createdItemType;
+  final String? createdItemCallId;
 
   bool get attached => action == 'session_attached';
   bool get sessionUpdated => action == 'session.updated';
@@ -208,4 +339,93 @@ class MossLiveServerEvent {
   bool get audioStop => action == 'response.audio.stop';
   bool get interrupted => action == 'response.interrupted';
   bool get closed => action == 'session.closed';
+  bool get isFunctionCallArgumentsDone =>
+      action == 'response.function_call_arguments.done';
+  bool get isResponseDone => action == 'response.done';
+  bool get isFunctionCallCancelRequested =>
+      action == 'response.function_call.cancel_requested';
+  bool get isConversationItemCreated => action == 'conversation.item.created';
+  bool get isFunctionCallOutputCreated =>
+      isConversationItemCreated &&
+      createdItemType == 'function_call_output' &&
+      createdItemCallId != null;
+}
+
+enum _MossStep { attach, voice, update, ready, failed }
+
+/// 通话和设置页自检使用相同的顺序。未收到匹配的音色回执时不能开麦。
+class MossLiveHandshake {
+  MossLiveHandshake({
+    required this.voice,
+    required this.persona,
+    required this.micEnabled,
+    required this.send,
+    required this.onReady,
+    required this.onError,
+    this.tools = const [],
+  });
+
+  final MossLiveVoice voice;
+  final MossPersona persona;
+  final bool micEnabled;
+  final void Function(String action, String payload) send;
+  final void Function() onReady;
+  final void Function(String message) onError;
+  final List<Map<String, dynamic>> tools;
+  var _step = _MossStep.attach;
+
+  String get step => switch (_step) {
+        _MossStep.attach => 'attach_session',
+        _MossStep.voice => 'change_voice（${voice.label}）',
+        _MossStep.update => 'session.update',
+        _MossStep.ready => '媒体模式和麦克风状态',
+        _MossStep.failed => '连接失败',
+      };
+
+  void _fail(String message) {
+    _step = _MossStep.failed;
+    onError(message);
+  }
+
+  /// 返回 false 时交由通话层处理转写、媒体、挂断等事件。
+  bool handle(MossLiveServerEvent event) {
+    if (_step == _MossStep.failed) return true;
+    if (event.error != null || event.action == 'error') {
+      final where = _step == _MossStep.ready && micEnabled ? '通话' : step;
+      _fail('MOSS 在 $where 时拒绝了请求：${event.error ?? '未知错误'}');
+      return true;
+    }
+    if (_step == _MossStep.ready) return false;
+    if (event.closed) {
+      _fail('MOSS 在 $step 时结束了会话。');
+    } else if (_step == _MossStep.attach && event.attached) {
+      final id = voice.id;
+      if (id == null) {
+        _update();
+      } else {
+        _step = _MossStep.voice;
+        send('change_voice', MossLiveProtocol.changeVoice(id));
+      }
+    } else if (_step == _MossStep.voice && event.action == 'voice_changed') {
+      if (event.voiceId != voice.id) {
+        _fail('MOSS 未确认所选音色${voice.label}，请重试或改用模型默认。');
+      } else {
+        _update();
+      }
+    } else if (_step == _MossStep.update && event.sessionUpdated) {
+      _step = _MossStep.ready;
+      send('media.mode', MossLiveProtocol.mediaMode());
+      send('mic_state', MossLiveProtocol.micState(enabled: micEnabled));
+      onReady();
+    }
+    return true;
+  }
+
+  void _update() {
+    _step = _MossStep.update;
+    send(
+      'session.update',
+      jsonEncode(MossLiveProtocol.sessionUpdate(persona, tools: tools)),
+    );
+  }
 }

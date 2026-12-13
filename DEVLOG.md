@@ -1,3 +1,10 @@
+## 2026-12-13 随身林埃 Watch-out M2（三档提醒引擎、自适应音频投递、通知闭环与 MOSS Live 1.1 原生工具秒表）
+- 跨 Isolate 原子提醒引擎：新增 `lib/data/services/watchout/`（`watchout_models.dart` / `watchout_store.dart` / `watchout_engine.dart` / `watchout_companion_service.dart`），统一 04:00 日界，汇合大纲定时/清单节点、MCP 饮食 `absence_check`、临时待办 `due_at`、`every: "40m"` 久坐循环与情境教训（前台包名白名单冷却 + `time`/`days` 周期提醒）；实现 A（18 分钟升级 `CallkitService` 来电 + 一次性通话简报 + 每日/昼夜频控）、B（最多 1 次复提，永不来电）、C（单次轻提醒）及 `quiet`/`sleep` 静默回普通态合并摘要，接入 `CompanionTaskHandler` 前台服务心跳与线控语音完成钩子。
+- Android 原生音频通道与自适应投递：新增 `WatchoutPlatformChannelHandler.kt`（同时挂载主 Activity 与常驻后台 Isolate 引擎，支持有线/USB/蓝牙耳机探测、`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` 压低音乐播报及 `UsageStatsManager` 白名单包名命中）；`WatchoutDeliveryRouter` 按耳机压音播报 / 居家轻声外放 / 外出纯震动通知自适应路由，并支持通知栏“已完成 / 推迟20分钟”免解锁后台直执与“我的 → 随身看护（Watch-out）”设置面板。
+- MCP 定时情境教训与 MOSS Live 1.1 原生工具秒表：`watchout_lesson` 新增轻量周期 `time`/`days` 并通过 `watchout_today.active_lessons` 下发；新增 `MossToolHarness` 接入 MOSS Live 1.1 原生 `i_query`、`i_action`、`coros_query` 与真秒表 `call_timer`（严格遵循两步回传握手与 `call_id` 幂等防重，读秒拉伸/平板支撑由 Dart `Timer` 到点触发 `response.create` 自然报时）。新 MCP 候选 `server.mjs` `930365da`（`oauth.mjs` `ac7106c4`）。
+
+---
+
 ## 2026-12-13 随身林埃（Watch-out）定稿与 M1 MCP 读写删改闭环上线（PR #129）
 - 需求与路线图定稿：修订 `WATCHOUT_COMPANION_PRD.md` 与 `WATCHOUT_COMPANION_ROADMAP.md`，重排为 M1（MCP 闭环先行）→ M2（三档自适应提醒 + 有线/无耳机路由 + 包名白名单情境触发 + 线控随口记）→ M3（“宝贝/宝贝宝贝”本地唤醒词）→ M4（常驻通话旁路督导与外部编排）；心率臂带与床头哨兵降为纯可选挂件。
 - 飞书日记写入、自动建档与删改闭环：新增 `notes_diary_tools.mjs`（`notes_append`，严格限定在日记文件夹内：04:00 日界追加并即时同步镜像，无当日日记时经 `folder_list` 防重后按“YYYY 年 M 月 D 日”自动新建，经 `docs +fetch --detail with-ids` 顶层 XML 块追踪实现跨前端共享 `undo_last`、支持 `delete_content` 按块/小节/短语删除其他内容及 `delete_doc` 将整篇日记移入飞书回收站、禁 `overwrite`）；支持 `event_date` 标记 `[补记 YYYY-MM-DD]`，并在 `notes_*` 与 `life_digest` 生成规则中按实际发生日归属。

@@ -16,10 +16,10 @@ enum LiveVoiceProvider {
   ),
   mossLive(
     id: 'moss_live',
-    label: 'MOSS Live',
-    modelId: 'moss-live-1.0',
+    label: 'MOSS Live 1.1',
+    modelId: 'moss-live-1.1',
     injection:
-        '身份只写进 persona.prompt，通话规则单独写进 instructions。不传音色（传了会被断开）。这个模型不会主动先开口。',
+        '身份写进 persona.prompt，通话规则写进 instructions。接通后请先开口。',
   ),
   haruLive(
     id: 'haru_live',

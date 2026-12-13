@@ -1,0 +1,927 @@
+import 'package:flutter/material.dart';
+import 'package:memex/data/services/watchout/watchout_contracts.dart';
+import 'package:memex/ui/core/themes/spring_rain_ui_tokens.dart';
+
+/// Settings and today's dashboard page for the Watch-out companion reminder
+/// system.
+class WatchoutSettingsPage extends StatefulWidget {
+  const WatchoutSettingsPage({super.key, this.controller});
+
+  /// Optional global factory set during app wiring (e.g.
+  /// `() => WatchoutCompanionService.instance`) so routes pushed without an
+  /// explicit controller still bind automatically.
+  static WatchoutSettingsController Function()? defaultControllerFactory;
+
+  final WatchoutSettingsController? controller;
+
+  @override
+  State<WatchoutSettingsPage> createState() => _WatchoutSettingsPageState();
+}
+
+class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
+    with WidgetsBindingObserver {
+  WatchoutSettingsController? _controller;
+  WatchoutDashboardSnapshot? _snapshot;
+  bool _loading = true;
+  bool _busy = false;
+  bool _syncing = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _controller = _resolveController();
+    _loadSnapshot();
+  }
+
+  @override
+  void didUpdateWidget(covariant WatchoutSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller || _controller == null) {
+      final resolved = _resolveController();
+      if (resolved != _controller) {
+        _controller = resolved;
+        _loadSnapshot();
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _controller != null) {
+      _loadSnapshot(silent: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  WatchoutSettingsController? _resolveController() {
+    return widget.controller ??
+        WatchoutSettingsPage.defaultControllerFactory?.call();
+  }
+
+  Future<void> _loadSnapshot({bool silent = false}) async {
+    final controller = _controller ?? _resolveController();
+    if (controller == null) {
+      if (!mounted) return;
+      setState(() {
+        _controller = null;
+        _loading = false;
+        _error = null;
+      });
+      return;
+    }
+    _controller = controller;
+    if (!silent && mounted) {
+      setState(() {
+        _loading = _snapshot == null;
+        _error = null;
+      });
+    }
+    try {
+      final snapshot = await controller.loadSnapshot();
+      if (!mounted) return;
+      setState(() {
+        _snapshot = snapshot;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '读取随身提醒状态失败：$e';
+      });
+    }
+  }
+
+  Future<void> _mutate(
+    Future<void> Function(WatchoutSettingsController controller) action, {
+    bool isSync = false,
+  }) async {
+    final controller = _controller;
+    if (controller == null || _busy) return;
+    setState(() {
+      _busy = true;
+      if (isSync) _syncing = true;
+    });
+    try {
+      await action(controller);
+      final updated = await controller.loadSnapshot();
+      if (!mounted) return;
+      setState(() {
+        _snapshot = updated;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('操作未完成：$e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          if (isSync) _syncing = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openUsageAccess(WatchoutSettingsController controller) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await controller.openUsageAccessSettings();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('无法打开系统授权页：$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.springRainUi;
+    return Scaffold(
+      key: const ValueKey('watchout_settings_page'),
+      backgroundColor: tokens.canvas,
+      appBar: AppBar(title: const Text('随身提醒与今日看板')),
+      body: SafeArea(
+        child: _buildBody(tokens),
+      ),
+    );
+  }
+
+  Widget _buildBody(SpringRainUiTokens tokens) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final controller = _controller;
+    if (controller == null) {
+      return _buildUnboundState(tokens);
+    }
+    final snapshot = _snapshot;
+    if (snapshot == null) {
+      return _buildErrorState(tokens);
+    }
+
+    return RefreshIndicator(
+      onRefresh: () => _loadSnapshot(silent: true),
+      child: ListView(
+        padding: EdgeInsets.fromLTRB(
+          tokens.space16,
+          tokens.space12,
+          tokens.space16,
+          tokens.space32,
+        ),
+        children: [
+          if (_error != null) ...[
+            _MessageBanner(
+              text: _error!,
+              icon: Icons.error_outline_rounded,
+              color: tokens.error,
+              background: tokens.errorSoft,
+              tokens: tokens,
+            ),
+            SizedBox(height: tokens.space12),
+          ],
+          _buildMasterSwitchCard(tokens, snapshot),
+          SizedBox(height: tokens.space12),
+          _buildPlaceModeCard(tokens, snapshot),
+          SizedBox(height: tokens.space12),
+          _buildDisturbAndCallCard(tokens, snapshot),
+          SizedBox(height: tokens.space12),
+          _buildPackageTriggerCard(tokens, controller, snapshot),
+          SizedBox(height: tokens.space12),
+          _buildOutlineCard(tokens, snapshot),
+          SizedBox(height: tokens.space12),
+          _buildRecentLogsCard(tokens, snapshot),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUnboundState(SpringRainUiTokens tokens) {
+    return Center(
+      child: Padding(
+        padding: EdgeInsets.all(tokens.space24),
+        child: Card(
+          child: Padding(
+            padding: EdgeInsets.all(tokens.space20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.notifications_paused_outlined,
+                  size: 40,
+                  color: tokens.iconMuted,
+                ),
+                SizedBox(height: tokens.space12),
+                Text(
+                  '随身提醒服务初始化中',
+                  style: Theme.of(context).textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+                SizedBox(height: tokens.space8),
+                Text(
+                  '尚未绑定随身提醒控制器，请稍后重试或返回设置页重新进入。',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: tokens.textSecondary,
+                      ),
+                  textAlign: TextAlign.center,
+                ),
+                SizedBox(height: tokens.space16),
+                FilledButton.tonal(
+                  onPressed: () {
+                    setState(() {
+                      _controller = _resolveController();
+                      _loading = _controller != null;
+                    });
+                    _loadSnapshot();
+                  },
+                  child: const Text('重新检查'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorState(SpringRainUiTokens tokens) {
+    return Center(
+      child: Padding(
+        padding: EdgeInsets.all(tokens.space24),
+        child: Card(
+          child: Padding(
+            padding: EdgeInsets.all(tokens.space20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.error_outline_rounded, size: 36, color: tokens.error),
+                SizedBox(height: tokens.space12),
+                Text(
+                  _error ?? '暂时无法读取随身提醒数据',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                  textAlign: TextAlign.center,
+                ),
+                SizedBox(height: tokens.space16),
+                FilledButton(
+                  onPressed: () => _loadSnapshot(),
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMasterSwitchCard(
+    SpringRainUiTokens tokens,
+    WatchoutDashboardSnapshot snapshot,
+  ) {
+    return _SectionCard(
+      tokens: tokens,
+      children: [
+        SwitchListTile(
+          key: const ValueKey('watchout_enabled_switch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('随身注意事项提醒'),
+          subtitle: const Text('后台同步今日大纲、坐姿/外出节点与情境教训'),
+          value: snapshot.enabled,
+          onChanged: _busy
+              ? null
+              : (value) => _mutate((c) => c.setEnabled(value)),
+        ),
+        const Divider(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '上次同步：${_formatSyncTime(snapshot.lastSyncedAtIso)}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: tokens.textSecondary,
+                    ),
+              ),
+            ),
+            SizedBox(width: tokens.space8),
+            OutlinedButton.icon(
+              key: const ValueKey('watchout_sync_now_button'),
+              onPressed:
+                  _busy ? null : () => _mutate((c) => c.syncNow(), isSync: true),
+              icon: _syncing
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_rounded, size: 18),
+              label: const Text('立即同步'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPlaceModeCard(
+    SpringRainUiTokens tokens,
+    WatchoutDashboardSnapshot snapshot,
+  ) {
+    final isHome = snapshot.placeMode == WatchoutPlaceMode.home;
+    return _SectionCard(
+      tokens: tokens,
+      children: [
+        _CardHeader(title: '场所与外放策略', tokens: tokens),
+        SizedBox(height: tokens.space12),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<WatchoutPlaceMode>(
+            key: const ValueKey('watchout_place_mode_selector'),
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment<WatchoutPlaceMode>(
+                value: WatchoutPlaceMode.home,
+                icon: Icon(Icons.home_outlined, size: 18),
+                label: Text(
+                  '居家 / 独处',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              ButtonSegment<WatchoutPlaceMode>(
+                value: WatchoutPlaceMode.outing,
+                icon: Icon(Icons.work_outline_rounded, size: 18),
+                label: Text(
+                  '外出 / 办公',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+            selected: {snapshot.placeMode},
+            onSelectionChanged: _busy
+                ? null
+                : (selection) {
+                    if (selection.isEmpty) return;
+                    _mutate((c) => c.setPlaceMode(selection.first));
+                  },
+          ),
+        ),
+        SizedBox(height: tokens.space12),
+        Container(
+          width: double.infinity,
+          padding: EdgeInsets.all(tokens.space12),
+          decoration: BoxDecoration(
+            color: tokens.surfaceMuted,
+            borderRadius: BorderRadius.circular(tokens.radius10),
+          ),
+          child: Text(
+            isHome
+                ? '居家 / 独处：未戴耳机时允许手机轻声外放短句（系统静音、安静或睡眠模式除外）。'
+                : '外出 / 办公：仅在耳机内播报；未戴耳机时严禁外放，自动转为静音震动通知。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDisturbAndCallCard(
+    SpringRainUiTokens tokens,
+    WatchoutDashboardSnapshot snapshot,
+  ) {
+    final until = snapshot.disturbUntilIso?.trim();
+    return _SectionCard(
+      tokens: tokens,
+      children: [
+        _CardHeader(title: '当前打扰模式', tokens: tokens),
+        SizedBox(height: tokens.space12),
+        Wrap(
+          spacing: tokens.space8,
+          runSpacing: tokens.space8,
+          children: [
+            ChoiceChip(
+              key: const ValueKey('watchout_disturb_normal'),
+              label: const Text('正常'),
+              selected: snapshot.disturbMode == WatchoutDisturbMode.normal,
+              onSelected: _busy
+                  ? null
+                  : (_) => _mutate(
+                        (c) => c.setDisturbMode(WatchoutDisturbMode.normal),
+                      ),
+            ),
+            ChoiceChip(
+              key: const ValueKey('watchout_disturb_quiet_1h'),
+              label: const Text('安静 1 小时'),
+              selected: snapshot.disturbMode == WatchoutDisturbMode.quiet,
+              onSelected: _busy
+                  ? null
+                  : (_) => _mutate(
+                        (c) => c.setDisturbMode(
+                          WatchoutDisturbMode.quiet,
+                          durationMinutes: 60,
+                        ),
+                      ),
+            ),
+            ChoiceChip(
+              key: const ValueKey('watchout_disturb_sleep'),
+              label: const Text('睡眠'),
+              selected: snapshot.disturbMode == WatchoutDisturbMode.sleep,
+              onSelected: _busy
+                  ? null
+                  : (_) => _mutate(
+                        (c) => c.setDisturbMode(WatchoutDisturbMode.sleep),
+                      ),
+            ),
+          ],
+        ),
+        if (until != null && until.isNotEmpty) ...[
+          SizedBox(height: tokens.space8),
+          Text(
+            '预计恢复时间：${_formatIsoTime(until)}',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: tokens.info,
+                ),
+          ),
+        ],
+        const Divider(height: 20),
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '每日 A 档红线来电上限',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  SizedBox(height: tokens.space2),
+                  Text(
+                    '今日已呼 ${snapshot.callsUsedToday} / ${snapshot.dailyCallCap} 通',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: tokens.textSecondary,
+                        ),
+                  ),
+                ],
+              ),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  key: const ValueKey('watchout_call_cap_dec'),
+                  tooltip: '减少上限',
+                  onPressed: _busy || snapshot.dailyCallCap <= 0
+                      ? null
+                      : () => _mutate(
+                            (c) => c.setDailyCallCap(snapshot.dailyCallCap - 1),
+                          ),
+                  icon: const Icon(Icons.remove_circle_outline_rounded),
+                ),
+                Text(
+                  '${snapshot.dailyCallCap} 通',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                IconButton(
+                  key: const ValueKey('watchout_call_cap_inc'),
+                  tooltip: '增加上限',
+                  onPressed: _busy || snapshot.dailyCallCap >= 5
+                      ? null
+                      : () => _mutate(
+                            (c) => c.setDailyCallCap(snapshot.dailyCallCap + 1),
+                          ),
+                  icon: const Icon(Icons.add_circle_outline_rounded),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPackageTriggerCard(
+    SpringRainUiTokens tokens,
+    WatchoutSettingsController controller,
+    WatchoutDashboardSnapshot snapshot,
+  ) {
+    final granted = snapshot.usageAccessGranted;
+    return _SectionCard(
+      tokens: tokens,
+      children: [
+        SwitchListTile(
+          key: const ValueKey('watchout_package_trigger_switch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('情境教训应用白名单触发'),
+          value: snapshot.packageTriggerEnabled,
+          onChanged: _busy
+              ? null
+              : (value) => _mutate((c) => c.setPackageTriggerEnabled(value)),
+        ),
+        SizedBox(height: tokens.space6),
+        Row(
+          children: [
+            Icon(
+              granted
+                  ? Icons.check_circle_rounded
+                  : Icons.warning_amber_rounded,
+              size: 18,
+              color: granted ? tokens.success : tokens.warning,
+            ),
+            SizedBox(width: tokens.space8),
+            Expanded(
+              child: Text(
+                '使用情况访问权限：${granted ? '已授权' : '未授权'}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: granted ? tokens.success : tokens.warning,
+                      fontWeight: FontWeight.w500,
+                    ),
+              ),
+            ),
+            if (!granted) ...[
+              SizedBox(width: tokens.space8),
+              OutlinedButton(
+                key: const ValueKey('watchout_open_usage_access_button'),
+                onPressed: _busy ? null : () => _openUsageAccess(controller),
+                child: const Text('去开启权限'),
+              ),
+            ],
+          ],
+        ),
+        SizedBox(height: tokens.space8),
+        Text(
+          '仅在本地匹配你在教训中绑定的白名单应用包名，绝不读取屏幕文字',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: tokens.textSecondary,
+              ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOutlineCard(
+    SpringRainUiTokens tokens,
+    WatchoutDashboardSnapshot snapshot,
+  ) {
+    final rows = snapshot.outlineRows;
+    final doneCount = rows.where((r) => _isDoneState(r.dueState)).length;
+    return _SectionCard(
+      tokens: tokens,
+      children: [
+        _CardHeader(
+          title: '今日大纲进度',
+          trailing: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: tokens.space8,
+              vertical: tokens.space2,
+            ),
+            decoration: BoxDecoration(
+              color: tokens.surfaceMuted,
+              borderRadius: BorderRadius.circular(tokens.radiusPill),
+            ),
+            child: Text(
+              '$doneCount / ${rows.length}',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+            ),
+          ),
+          tokens: tokens,
+        ),
+        SizedBox(height: tokens.space12),
+        if (rows.isEmpty)
+          Text(
+            '今日暂无大纲安排',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+          )
+        else
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const Divider(height: 16),
+            _buildOutlineRow(tokens, rows[i]),
+          ],
+      ],
+    );
+  }
+
+  Widget _buildOutlineRow(
+    SpringRainUiTokens tokens,
+    WatchoutOutlineRowSummary row,
+  ) {
+    final done = _isDoneState(row.dueState);
+    final time = row.timeLabel?.trim();
+    final meta = (time != null && time.isNotEmpty)
+        ? '$time · ${_dueStateLabel(row.dueState)}'
+        : _dueStateLabel(row.dueState);
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        _TierBadge(tier: row.tier.name.toUpperCase(), tokens: tokens),
+        SizedBox(width: tokens.space12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                row.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      decoration: done ? TextDecoration.lineThrough : null,
+                      color: done ? tokens.textTertiary : tokens.textPrimary,
+                    ),
+              ),
+              SizedBox(height: tokens.space2),
+              Text(
+                meta,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: tokens.textSecondary,
+                    ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(width: tokens.space8),
+        if (done)
+          Text(
+            '已完成',
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: tokens.success,
+                ),
+          )
+        else
+          TextButton(
+            key: ValueKey('watchout_outline_done_${row.id}'),
+            onPressed: _busy ? null : () => _mutate((c) => c.markItemDone(row.id)),
+            child: const Text('完成'),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildRecentLogsCard(
+    SpringRainUiTokens tokens,
+    WatchoutDashboardSnapshot snapshot,
+  ) {
+    final logs = snapshot.recentLogs;
+    return _SectionCard(
+      tokens: tokens,
+      children: [
+        _CardHeader(title: '最近提醒记录', tokens: tokens),
+        SizedBox(height: tokens.space12),
+        if (logs.isEmpty)
+          Text(
+            '暂无提醒记录',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+          )
+        else
+          for (var i = 0; i < logs.length; i++) ...[
+            if (i > 0) const Divider(height: 16),
+            _buildLogRow(tokens, logs[i]),
+          ],
+      ],
+    );
+  }
+
+  Widget _buildLogRow(SpringRainUiTokens tokens, WatchoutLogEntry log) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _TierBadge(tier: log.tier.toUpperCase(), tokens: tokens),
+        SizedBox(width: tokens.space12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                log.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              SizedBox(height: tokens.space2),
+              Text(
+                '${_formatIsoTime(log.atIso)} · ${_channelLabel(log.channel)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: tokens.textSecondary,
+                    ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  static bool _isDoneState(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    return normalized == 'done' ||
+        normalized == 'completed' ||
+        normalized == '已完成';
+  }
+
+  static String _dueStateLabel(String raw) {
+    return switch (raw.trim().toLowerCase()) {
+      'done' || 'completed' || '已完成' => '已完成',
+      'pending' || 'upcoming' || 'todo' => '待处理',
+      'due' || 'active' => '待提醒',
+      'overdue' => '已超时',
+      'snoozed' => '已推迟',
+      'skipped' => '已跳过',
+      _ => raw,
+    };
+  }
+
+  static String _channelLabel(String raw) {
+    return switch (raw.trim()) {
+      'headsetDuckTts' => '耳机播报',
+      'homeSpeakerTts' => '居家外放',
+      'silentNotification' => '静音通知',
+      'incomingCall' => '红线来电',
+      'suppressed' => '已静默',
+      _ => raw,
+    };
+  }
+
+  static String _formatSyncTime(String? iso) {
+    final trimmed = iso?.trim();
+    if (trimmed == null || trimmed.isEmpty) return '尚未同步';
+    return _formatIsoTime(trimmed);
+  }
+
+  static String _formatIsoTime(String iso) {
+    final parsed = DateTime.tryParse(iso)?.toLocal();
+    if (parsed == null) return iso;
+    final hh = parsed.hour.toString().padLeft(2, '0');
+    final mm = parsed.minute.toString().padLeft(2, '0');
+    final now = DateTime.now();
+    if (parsed.year == now.year &&
+        parsed.month == now.month &&
+        parsed.day == now.day) {
+      return '$hh:$mm';
+    }
+    final mo = parsed.month.toString().padLeft(2, '0');
+    final da = parsed.day.toString().padLeft(2, '0');
+    return '$mo-$da $hh:$mm';
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.tokens,
+    required this.children,
+  });
+
+  final SpringRainUiTokens tokens;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: EdgeInsets.all(tokens.space16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
+        ),
+      ),
+    );
+  }
+}
+
+class _CardHeader extends StatelessWidget {
+  const _CardHeader({
+    required this.title,
+    required this.tokens,
+    this.trailing,
+  });
+
+  final String title;
+  final SpringRainUiTokens tokens;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ),
+        if (trailing != null) ...[
+          SizedBox(width: tokens.space8),
+          trailing!,
+        ],
+      ],
+    );
+  }
+}
+
+class _TierBadge extends StatelessWidget {
+  const _TierBadge({
+    required this.tier,
+    required this.tokens,
+  });
+
+  final String tier;
+  final SpringRainUiTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    final normalized = tier.trim().toUpperCase();
+    final (Color fg, Color bg) = switch (normalized) {
+      'A' => (tokens.error, tokens.errorSoft),
+      'B' => (tokens.warning, tokens.warningSoft),
+      _ => (tokens.accent, tokens.accentSoft),
+    };
+    return Container(
+      width: 26,
+      height: 26,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(tokens.radius6),
+      ),
+      child: Text(
+        normalized.isEmpty ? 'C' : normalized,
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w700,
+            ),
+      ),
+    );
+  }
+}
+
+class _MessageBanner extends StatelessWidget {
+  const _MessageBanner({
+    required this.text,
+    required this.icon,
+    required this.color,
+    required this.background,
+    required this.tokens,
+  });
+
+  final String text;
+  final IconData icon;
+  final Color color;
+  final Color background;
+  final SpringRainUiTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.all(tokens.space12),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(tokens.radius10),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: color),
+          SizedBox(width: tokens.space8),
+          Expanded(
+            child: Text(
+              text,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: color,
+                  ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -15,6 +15,8 @@ import 'live_voice_persona.dart';
 import 'live_voice_probe.dart';
 import 'live_voice_provider.dart';
 import 'moss_live_protocol.dart';
+import 'moss_live_voice.dart';
+import 'moss_tool_harness.dart';
 import 'pcm_chunk_player.dart';
 
 /// Gemini Live 4 / MOSS Live 的通话连接：WebSocket 传 PCM，人设按各自字段注入。
@@ -29,17 +31,24 @@ class PcmDuplexCall {
     required this.onFailed,
     required this.onRemoteClose,
     this.voiceName,
+    this.mossVoice = MossLiveVoice.serverDefault,
     this.player,
     this.recorder,
-  });
+  }) {
+    if (provider == LiveVoiceProvider.mossLive &&
+        identity.canUsePersonalTools) {
+      _mossTools = MossToolHarness(sendEvent: _sendEvent);
+    }
+  }
 
   final LiveVoiceProvider provider;
   final String apiKey;
   final LiveVoiceIdentity identity;
   final List<GptLiveHistoryMessage> history;
 
-  /// Gemini 的音色名；空表示用模型默认声音。MOSS 不接受音色参数。
+  /// Gemini 的音色名；空表示用模型默认声音。
   final String? voiceName;
+  final MossLiveVoice mossVoice;
   final void Function({
     required bool fromUser,
     required String text,
@@ -84,7 +93,16 @@ class PcmDuplexCall {
   final _connectSamples = <String>[];
   var _connectReceived = 0;
   var _socketConnected = false;
-  var _mossStep = 'attach_session';
+  MossToolHarness? _mossTools;
+  late final _mossHandshake = MossLiveHandshake(
+    voice: mossVoice,
+    persona: LiveVoicePersona.moss(identity),
+    micEnabled: true,
+    tools: _mossTools?.toolDefinitions ?? const [],
+    send: _sendEvent,
+    onReady: _completeReady,
+    onError: (message) => _failReady(GptLiveException('moss', message)),
+  );
   GptLiveException? _connectFailure;
 
   /// 通话中的现场统计，收尾时写一条汇总；明细只记前几条，免得刷屏。
@@ -171,6 +189,7 @@ class PcmDuplexCall {
         }
         if (_live && !_closed) {
           _live = false;
+          _mossTools?.dispose();
           onRemoteClose();
         }
       },
@@ -202,10 +221,8 @@ class PcmDuplexCall {
     if (late != null) throw late;
     if (_closed) return;
     _live = true;
-    _mossStep = '通话中';
     onLive();
-    if (identity.callReason.trim().isNotEmpty &&
-        provider == LiveVoiceProvider.geminiLive) {
+    if (identity.callReason.trim().isNotEmpty) {
       speakCue(GptLiveProtocol.nudgeGreeting(identity.callReason));
     }
   }
@@ -219,17 +236,27 @@ class PcmDuplexCall {
     await _applySpeaker();
   }
 
-  /// Gemini 用一条文本让她开口。MOSS 没有这种事件，多发字段会把连接断开。
+  /// 通话中旁路提醒：Gemini 走文本 cue，MOSS 在已接通后通过 response.create 触发自然开口。
   void speakCue(String text) {
     final cue = text.trim();
     if (cue.isEmpty || _closed) return;
-    if (provider != LiveVoiceProvider.geminiLive) return;
-    _sendText(GeminiLiveProtocol.textCue(cue));
+    if (provider == LiveVoiceProvider.geminiLive) {
+      _sendText(GeminiLiveProtocol.textCue(cue));
+    } else if (provider == LiveVoiceProvider.mossLive && _live) {
+      _sendEvent(
+        'response.create',
+        MossLiveProtocol.responseCreateInstructions(
+          instructions: cue,
+          interrupt: false,
+        ),
+      );
+    }
   }
 
   Future<void> hangUp() async {
     if (_closed) return;
     _closed = true;
+    _mossTools?.dispose();
     if (_ready != null && !_ready!.isCompleted) _ready!.complete();
     if (provider == LiveVoiceProvider.mossLive) {
       _sendEvent('session.close', MossLiveProtocol.closeSession());
@@ -418,27 +445,8 @@ class PcmDuplexCall {
       _log.info('MOSS 事件 ${event.action}'
           '${event.error == null ? '' : ' 报错=${event.error}'}');
     }
-    if (event.error != null) {
-      _failReady(GptLiveException(
-        'moss',
-        'MOSS 在 $_mossStep 这一步拒绝了请求：${event.error}',
-      ));
-      return;
-    }
-    if (event.attached) {
-      final persona = LiveVoicePersona.moss(identity);
-      _mossStep = 'session.update';
-      _sendEvent('session.update', jsonEncode(MossLiveProtocol.sessionUpdate(persona)));
-      return;
-    }
-    if (event.sessionUpdated) {
-      _mossStep = 'media.mode';
-      _sendEvent('media.mode', MossLiveProtocol.mediaMode());
-      _mossStep = 'mic_state';
-      _sendEvent('mic_state', MossLiveProtocol.micState(enabled: true));
-      _completeReady();
-      return;
-    }
+    if (_mossHandshake.handle(event)) return;
+    if (_mossTools?.handleEvent(event) ?? false) return;
     if (event.inputTranscript && event.text != null) {
       _emitTranscript(fromUser: true, text: event.text!, replace: true);
     } else if (event.outputTranscript && event.text != null) {
@@ -480,6 +488,7 @@ class PcmDuplexCall {
       _maybeSendPlaybackCompleted();
     } else if (event.closed && _live) {
       _live = false;
+      _mossTools?.dispose();
       onRemoteClose();
     }
   }
@@ -568,6 +577,7 @@ class PcmDuplexCall {
     }
     if (_live) {
       _live = false;
+      _mossTools?.dispose();
       _log.warning('${provider.id} 通话中失败：$error');
       onFailed(error.detail ?? error.code);
       return;
@@ -621,7 +631,7 @@ class PcmDuplexCall {
       final voice = voiceName?.trim() ?? '';
       if (voice.isNotEmpty) parts.add('音色 $voice');
     } else {
-      parts.add('卡在 $_mossStep');
+      parts.add('卡在 ${_mossHandshake.step}');
     }
     if (_connectSamples.isNotEmpty) {
       parts.add('回执：${_connectSamples.join(' / ')}');
@@ -642,13 +652,18 @@ class PcmDuplexCall {
   /// 协议事件发送。回执有没有真的发出去是这类问题的第一现场：
   /// 上游收不到 `playback.completed` 就不知道这一轮听完了。
   void _sendEvent(String action, String payload) {
-    if (_sentEvents++ < 40 || action == 'playback.completed') {
+    if (_sentEvents++ < 40 ||
+        action == 'playback.completed' ||
+        action == 'conversation.item.create' ||
+        action == 'response.create') {
       _log.info('${provider.id} 发出 $action');
     }
     _sendText(payload);
   }
 
   Future<void> _release() async {
+    _mossTools?.dispose();
+    _mossTools = null;
     _log.info('${provider.id} 收尾：帧=$_liveFrames 音频块=$_liveAudioChunks '
         '音频字节=$_liveAudioBytes 解析失败=$_unparsedFrames '
         '麦克风块=$_micChunks 麦克风字节=$_micBytes 静音块=$_micSilent '

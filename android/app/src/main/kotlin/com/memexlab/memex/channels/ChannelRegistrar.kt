@@ -27,6 +27,7 @@ object ChannelRegistrar {
         CompanionShareChannelHandler.register(flutterEngine, activity)
         AudioRouteChannelHandler.register(flutterEngine, activity)
         PcmStreamChannelHandler.register(flutterEngine, activity)
+        WatchoutPlatformChannelHandler.register(flutterEngine, activity)
         BleHeartRateChannelHandler.register(flutterEngine, activity)
     }
 }

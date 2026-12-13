@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'haru_live_protocol.dart';
 import 'live_voice_provider.dart';
+import 'moss_live_voice.dart';
 
 /// 全双工模型选择，以及 Gemini / MOSS 的密钥。OpenAI 密钥仍在 GPT-Live 设置里。
 class LiveVoiceSettings {
@@ -12,6 +13,7 @@ class LiveVoiceSettings {
   static const _keyGemini = 'live_voice.gemini_api_key';
   static const _keyMoss = 'live_voice.moss_api_key';
   static const _keyGeminiVoice = 'live_voice.gemini_voice';
+  static const _keyMossVoice = 'live_voice.moss_voice';
   static const _keyHaru = 'live_voice.haru_api_key';
   static const _keyHaruBase = 'live_voice.haru_base_url';
   static const _keyHaruReference = 'live_voice.haru_reference_path';
@@ -90,8 +92,22 @@ class LiveVoiceSettings {
     await prefs.setString(_keyHaruLanguage, language);
   }
 
+  static Future<MossLiveVoice> getMossVoice() async {
+    final prefs = await SharedPreferences.getInstance();
+    return MossLiveVoice.parse(prefs.getString(_keyMossVoice));
+  }
+
+  static Future<void> setMossVoice(MossLiveVoice voice) async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = voice.id;
+    if (id == null) {
+      await prefs.remove(_keyMossVoice);
+    } else {
+      await prefs.setString(_keyMossVoice, id);
+    }
+  }
+
   /// Gemini 的音色名（prebuiltVoiceConfig.voiceName）。空表示用模型默认声音。
-  /// MOSS 上游不接受音色参数，所以这里只有 Gemini 一份。
   static Future<String?> getGeminiVoice() async {
     final prefs = await SharedPreferences.getInstance();
     final value = prefs.getString(_keyGeminiVoice)?.trim();

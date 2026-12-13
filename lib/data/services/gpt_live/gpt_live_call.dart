@@ -14,6 +14,7 @@ import 'package:memex/data/services/live_voice/haru_duplex_call.dart';
 import 'package:memex/data/services/live_voice/live_voice_persona.dart';
 import 'package:memex/data/services/live_voice/live_voice_provider.dart';
 import 'package:memex/data/services/live_voice/live_voice_settings.dart';
+import 'package:memex/data/services/live_voice/moss_live_voice.dart';
 import 'package:memex/data/services/live_voice/pcm_duplex_call.dart';
 
 import 'gpt_live_client_delegate.dart';
@@ -222,15 +223,22 @@ class GptLiveCall extends ChangeNotifier {
       );
     }
     final idleHangupMinutes = await GptLiveSettings.getIdleHangupMinutes();
-    final identity = await _callIdentity();
+    final identity = await _callIdentity(
+      canUsePersonalTools: provider == LiveVoiceProvider.mossLive,
+    );
     _pcm = PcmDuplexCall(
       provider: provider,
       apiKey: apiKey,
       identity: identity,
-      history: await _loadHistory(),
+      history: provider == LiveVoiceProvider.geminiLive
+          ? await _loadHistory()
+          : const [],
       voiceName: provider == LiveVoiceProvider.geminiLive
           ? await LiveVoiceSettings.getGeminiVoice()
           : null,
+      mossVoice: provider == LiveVoiceProvider.mossLive
+          ? await LiveVoiceSettings.getMossVoice()
+          : MossLiveVoice.serverDefault,
       onTranscript: _onPcmTranscript,
       onLive: () {},
       onFailed: (message) {
@@ -255,7 +263,9 @@ class GptLiveCall extends ChangeNotifier {
   }
 
   /// PCM / Haru 两条连接共用的身份：和 App 聊天同一份林埃人设。
-  Future<LiveVoiceIdentity> _callIdentity() async {
+  Future<LiveVoiceIdentity> _callIdentity({
+    bool canUsePersonalTools = false,
+  }) async {
     final userId = await UserStorage.getUserId();
     final character = userId == null
         ? null
@@ -276,6 +286,7 @@ class GptLiveCall extends ChangeNotifier {
       now: DateTime.now(),
       extra: await GptLiveSettings.getExtraInstructions(),
       callReason: callReason,
+      canUsePersonalTools: canUsePersonalTools,
     );
   }
 

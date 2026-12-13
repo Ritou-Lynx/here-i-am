@@ -16,7 +16,7 @@ class LiveVoiceIdentity {
   final String extra;
   final String callReason;
 
-  /// 只有 GPT-Live 有后台委托。Gemini / MOSS 忽略这两项。
+  /// GPT-Live 走后台委托（canDelegate）；MOSS 通过 canUsePersonalTools 启用前台原生工具与秒表；Gemini 忽略这两项。
   final bool canDelegate;
   final bool canUsePersonalTools;
 }
@@ -81,7 +81,11 @@ class LiveVoicePersona {
       aliases: aliases,
       prompt: _clip(identityBlock(identity), maxIdentityChars),
       instructions: _clip(
-        callRules(identity, includeDelegation: false),
+        callRules(
+          identity,
+          includeDelegation: false,
+          includeMossTools: identity.canUsePersonalTools,
+        ),
         maxInstructionChars,
       ),
     );
@@ -200,6 +204,7 @@ class LiveVoicePersona {
   static String callRules(
     LiveVoiceIdentity identity, {
     required bool includeDelegation,
+    bool includeMossTools = false,
   }) {
     String two(int n) => n.toString().padLeft(2, '0');
     final now = identity.now;
@@ -222,6 +227,17 @@ class LiveVoicePersona {
           '- 用户问到需要查最新信息、核对事实或仔细想的问题时，交给后台去查，先自然地应一声；拿到结果再用你自己的话说，不要编。',
         );
       }
+    } else if (includeMossTools && identity.canUsePersonalTools) {
+      buf
+        ..writeln(
+          '- 你自己可以直接在通话里调用工具：查用户的飞书日记、一日大纲与康复训练计划（带练或问动作做法传 include_plan: true）、日摘要、饮食、记账、心率用 `i_query`，查高驰睡眠或运动记录（昨晚睡眠查今天日期）用 `coros_query`；没查到就直说，不要编造。',
+        )
+        ..writeln(
+          '- 往飞书日记追加、撤回或删改（notes_append）、大纲打卡、记起床锚点或指标（watchout_item）、记情境教训（watchout_lesson）、记饮食或记账（food_log/expense_log）、记待办（life_todo）用 `i_action`（必须等工具结果确认后再说已记好，严禁编造）。',
+        )
+        ..writeln(
+          '- 带用户做读秒拉伸、平板支撑或呼吸训练时，优先调用 `call_timer` 启动真秒表，不要自己盲数秒数；启动后简短叮嘱一句姿态即可安静陪等秒表到点触发你开口；若用户中途提问或喊停，随时回答并可调 `call_timer(action: "cancel")` 停表。',
+        );
     }
     if (identity.callReason.trim().isNotEmpty) {
       buf

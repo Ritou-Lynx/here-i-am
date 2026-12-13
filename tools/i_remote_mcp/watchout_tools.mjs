@@ -127,7 +127,7 @@ export const WATCHOUT_TOOLS = Object.freeze([
   {
     name: 'watchout_lesson',
     requiredScope: 'i.write',
-    description: '管理情境教训（如“逛淘宝/下单→核对现住址”，支持绑定可选 Android 包名白名单与冷却分钟数，支持 list/add/update/delete/undo_last）以及设置或清除带 target_frontend 与 TTL 的一次性通话目的简报（set_call_brief / clear_call_brief）。',
+    description: '管理情境教训（如“逛淘宝/下单→核对现住址”，支持绑定可选 Android 包名白名单与冷却分钟数，也支持设可选 time + days 作为每日/按星期的 C 档轻量周期提醒如打卡、签到领积分，支持 list/add/update/delete/undo_last）以及设置或清除带 target_frontend 与 TTL 的一次性通话目的简报（set_call_brief / clear_call_brief）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -138,6 +138,8 @@ export const WATCHOUT_TOOLS = Object.freeze([
         app_packages: {type: 'array', maxItems: 10, items: {type: 'string', maxLength: 128}, description: '可选绑定的 Android 应用包名列表（最多 10 个）。'},
         cooldown_minutes: {type: 'integer', minimum: 0, maximum: 10080, description: '冷却分钟数（0..10080，默认 720）。'},
         enabled: {type: 'boolean', description: '是否启用，默认 true。'},
+        time: {type: 'string', maxLength: 32, description: '可选轻量定时触发时间（如 "09:20" 或相对起床锚点 "W+20m"）；update 传空字符串可清除。'},
+        days: {type: 'array', maxItems: 14, items: {type: 'string', maxLength: 16}, description: '可选生效星期列表（如 ["weekday"] 或 ["mon","wed","fri"]，不传且设了 time 时默认每天生效；update 传空数组 [] 可清除）。'},
         include_disabled: {type: 'boolean', description: 'list 时是否包含已禁用教训，默认 true。'},
         target_frontend: {type: 'string', enum: [...WATCHOUT_TARGET_FRONTENDS], description: 'set_call_brief 目标前端（默认 any）。'},
         purpose: {type: 'string', maxLength: 400, description: 'set_call_brief 通话目的（1..400 字）。'},
@@ -1168,16 +1170,31 @@ function woLoadLessons(root) {
   const items = Array.isArray(raw.items) ? raw.items.filter(ls => woObject(ls)
     && typeof ls.id === 'string' && WATCHOUT_LESSON_ID_RE.test(ls.id)
     && typeof ls.trigger === 'string' && ls.trigger.trim()
-    && typeof ls.advice === 'string' && ls.advice.trim()).map(ls => ({
-    id: ls.id,
-    trigger: ls.trigger,
-    advice: ls.advice,
-    app_packages: Array.isArray(ls.app_packages) ? ls.app_packages.filter(p => typeof p === 'string' && WATCHOUT_PKG_RE.test(p)).slice(0, WATCHOUT_LIMITS.appPackages) : [],
-    cooldown_minutes: Number.isSafeInteger(ls.cooldown_minutes) && ls.cooldown_minutes >= 0 && ls.cooldown_minutes <= 10080 ? ls.cooldown_minutes : 720,
-    enabled: typeof ls.enabled === 'boolean' ? ls.enabled : true,
-    created_at: typeof ls.created_at === 'string' ? ls.created_at : null,
-    updated_at: typeof ls.updated_at === 'string' ? ls.updated_at : null,
-  })) : [];
+    && typeof ls.advice === 'string' && ls.advice.trim()).map(ls => {
+    let loadedTime = null;
+    if (typeof ls.time === 'string' && ls.time.length <= 32 && !ls.time.includes('\0')) {
+      const parsedTime = woParseTimeExpr(ls.time);
+      if (parsedTime && (parsedTime.kind !== 'relative' || WATCHOUT_ANCHOR_RE.test(parsedTime.anchor))) {
+        loadedTime = parsedTime.expr;
+      }
+    }
+    let loadedDays = null;
+    if (Array.isArray(ls.days) && ls.days.length > 0 && ls.days.length <= 14) {
+      try { loadedDays = woNormalizeDays(ls.days); } catch { loadedDays = null; }
+    }
+    return {
+      id: ls.id,
+      trigger: ls.trigger,
+      advice: ls.advice,
+      app_packages: Array.isArray(ls.app_packages) ? ls.app_packages.filter(p => typeof p === 'string' && WATCHOUT_PKG_RE.test(p)).slice(0, WATCHOUT_LIMITS.appPackages) : [],
+      cooldown_minutes: Number.isSafeInteger(ls.cooldown_minutes) && ls.cooldown_minutes >= 0 && ls.cooldown_minutes <= 10080 ? ls.cooldown_minutes : 720,
+      enabled: typeof ls.enabled === 'boolean' ? ls.enabled : true,
+      time: loadedTime,
+      days: loadedDays,
+      created_at: typeof ls.created_at === 'string' ? ls.created_at : null,
+      updated_at: typeof ls.updated_at === 'string' ? ls.updated_at : null,
+    };
+  }) : [];
   const history = Array.isArray(raw.history) ? raw.history.filter(h => woObject(h) && Array.isArray(h.items))
     .slice(-WATCHOUT_LIMITS.lessonsHistory) : [];
   return {
@@ -1242,6 +1259,60 @@ function woValidatePackages(value) {
   return out;
 }
 
+function woParseLessonTime(rawTime) {
+  if (rawTime === undefined || rawTime === null || rawTime === '') return null;
+  if (typeof rawTime !== 'string' || rawTime.length > 32 || rawTime.includes('\0')) {
+    woFail('invalid_watchout_lesson_time');
+  }
+  const parsed = woParseTimeExpr(rawTime);
+  if (!parsed || (parsed.kind === 'relative' && !WATCHOUT_ANCHOR_RE.test(parsed.anchor))) {
+    woFail('invalid_watchout_lesson_time');
+  }
+  return parsed.expr;
+}
+
+function woParseLessonDays(rawDays) {
+  if (rawDays === undefined || rawDays === null) return null;
+  if (!Array.isArray(rawDays)) woFail('invalid_watchout_lesson_days');
+  if (rawDays.length === 0) return null;
+  if (rawDays.length > 14 || rawDays.some(item => typeof item !== 'string' || item.length > 16)) {
+    woFail('invalid_watchout_lesson_days');
+  }
+  try {
+    return woNormalizeDays(rawDays);
+  } catch (error) {
+    if (error instanceof WatchoutInputError && error.message === 'watchout_outline_invalid') {
+      woFail('invalid_watchout_lesson_days');
+    }
+    throw error;
+  }
+}
+
+function woResolveLessonTime(rawTime, anchors) {
+  if (typeof rawTime !== 'string' || !rawTime) return null;
+  const parsed = woParseTimeExpr(rawTime);
+  if (!parsed) return null;
+  if (parsed.kind === 'fixed') return parsed.hhmm;
+  const base = anchors && Object.hasOwn(anchors, parsed.anchor) ? anchors[parsed.anchor] : null;
+  return base ? woAddMinutesToTime(base.time, parsed.offset_minutes) : null;
+}
+
+function woProjectActiveLessons(lessonsDoc, anchors, weekday) {
+  return lessonsDoc.items
+    .filter(ls => ls.enabled)
+    .map(ls => ({
+      id: ls.id,
+      trigger: ls.trigger,
+      advice: ls.advice,
+      app_packages: [...ls.app_packages],
+      cooldown_minutes: ls.cooldown_minutes,
+      time: ls.time ?? null,
+      resolved_time: woResolveLessonTime(ls.time, anchors),
+      days: ls.days ? [...ls.days] : null,
+      applies_today: woMatchesWeekday(ls.days, weekday),
+    }));
+}
+
 function woLoadPlan(root, includeContent) {
   const file = woEntry(root, ['plan.md'], 'file');
   if (!file) return {available: false, markdown: null};
@@ -1296,6 +1367,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     const allOutline = woProjectOutline(outline, day, {date, today, nowMs: t, anchors, state});
     const allItems = woProjectItems(day.items, t);
     const weekly = woComputeWeeklyMetrics(root, outline, date, day);
+    const activeLessons = woProjectActiveLessons(woLoadLessons(root), anchors, weekday);
     const counts = {
       overdue: allOutline.filter(i => i.due_state === 'overdue').length,
       due: allOutline.filter(i => i.due_state === 'due').length,
@@ -1328,6 +1400,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       metric_alerts: weekly.alerts,
       ...(includeWeekly ? {weekly_metrics: weekly} : {}),
       items: tempItems,
+      active_lessons: activeLessons,
       counts,
       call_brief: callBrief,
       plan_available: plan.available,
@@ -1678,10 +1751,11 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
   function watchoutLesson(rawInput = {}) {
     if (!woObject(rawInput)) woFail('invalid_request');
     const allLessonKeys = [
-      'action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled',
+      'action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days',
       'include_disabled', 'target_frontend', 'purpose', 'checklist_ids', 'opening_hint', 'ttl_minutes',
     ];
-    const input = stripUnusedEmpty(rawInput, allLessonKeys);
+    const keepForUpdate = rawInput.action === 'update' ? ['time', 'days'] : [];
+    const input = stripUnusedEmpty(rawInput, allLessonKeys, keepForUpdate);
     const action = input.action ?? 'list';
     if (!WATCHOUT_LESSON_ACTIONS.includes(action)) woFail('invalid_watchout_lesson_action');
     const t = now(), nowIso = woIsoLocal(t);
@@ -1754,7 +1828,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     };
 
     if (action === 'add') {
-      checkArgs(input, ['action', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled'], ['trigger', 'advice']);
+      checkArgs(input, ['action', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'], ['trigger', 'advice']);
       if (doc.items.length >= WATCHOUT_LIMITS.lessons) woFail('watchout_lessons_full');
       const trigger = woCleanText(input.trigger, 1, 120, 'invalid_watchout_trigger');
       const advice = woCleanText(input.advice, 1, 240, 'invalid_watchout_advice');
@@ -1763,6 +1837,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       if (!Number.isSafeInteger(cooldown) || cooldown < 0 || cooldown > 10080) woFail('invalid_watchout_cooldown');
       const enabled = input.enabled ?? true;
       if (typeof enabled !== 'boolean') woFail('invalid_request');
+      const time = woParseLessonTime(input.time);
+      const days = woParseLessonDays(input.days);
       let id;
       do { id = 'ls_' + woCrypto.randomBytes(6).toString('hex'); } while (doc.items.some(i => i.id === id));
       const lesson = {
@@ -1772,6 +1848,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
         app_packages: appPackages,
         cooldown_minutes: cooldown,
         enabled,
+        time,
+        days,
         created_at: nowIso,
         updated_at: nowIso,
       };
@@ -1783,9 +1861,9 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     }
 
     if (action === 'update') {
-      checkArgs(input, ['action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled'], ['id']);
+      checkArgs(input, ['action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'], ['id']);
       if (typeof input.id !== 'string' || !WATCHOUT_LESSON_ID_RE.test(input.id)) woFail('invalid_watchout_lesson_id');
-      if (!['trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled'].some(k => input[k] !== undefined)) woFail('invalid_request');
+      if (!['trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'].some(k => input[k] !== undefined)) woFail('invalid_request');
       const lesson = doc.items.find(i => i.id === input.id);
       if (!lesson) woFail('watchout_lesson_not_found');
       const nextTrigger = input.trigger !== undefined ? woCleanText(input.trigger, 1, 120, 'invalid_watchout_trigger') : lesson.trigger;
@@ -1800,12 +1878,16 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       }
       if (input.enabled !== undefined && typeof input.enabled !== 'boolean') woFail('invalid_request');
       const nextEnabled = input.enabled ?? lesson.enabled;
+      const nextTime = input.time !== undefined ? woParseLessonTime(input.time) : (lesson.time ?? null);
+      const nextDays = input.days !== undefined ? woParseLessonDays(input.days) : (lesson.days ?? null);
       pushHistory(`update:${lesson.id}:${lesson.trigger}`);
       lesson.trigger = nextTrigger;
       lesson.advice = nextAdvice;
       lesson.app_packages = nextPackages;
       lesson.cooldown_minutes = nextCooldown;
       lesson.enabled = nextEnabled;
+      lesson.time = nextTime;
+      lesson.days = nextDays;
       lesson.updated_at = nowIso;
       doc.updated_at = nowIso;
       woSaveLessons(root, doc);

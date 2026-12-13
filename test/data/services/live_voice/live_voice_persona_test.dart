@@ -94,7 +94,7 @@ void main() {
     expect(GptLiveProtocol.model, LiveVoiceProvider.gptLive.modelId);
     expect(GptLiveProtocol.model, 'gpt-live-1.1');
     expect(LiveVoiceProvider.geminiLive.modelId, 'gemini-4-live');
-    expect(LiveVoiceProvider.mossLive.modelId, 'moss-live-1.0');
+    expect(LiveVoiceProvider.mossLive.modelId, 'moss-live-1.1');
     expect(LiveVoiceProvider.parse('nope'), LiveVoiceProvider.gptLive);
   });
 
@@ -224,29 +224,10 @@ void main() {
     expect(GeminiLiveProtocol.parse('{"goAway":{"timeLeft":"5s"}}'), isNull);
   });
 
-  test('MOSS 自检能临时塞额外字段，模型号也能换', () {
-    final update = MossLiveProtocol.sessionUpdate(
-      const MossPersona(
-        name: '自检',
-        aliases: <String>[],
-        prompt: 'p',
-        instructions: 'i',
-      ),
-      extraSessionFields: const {'voice_id': 'abc'},
-    );
-    final session = update['session'] as Map;
-    expect(session['voice_id'], 'abc');
-    expect((session['persona'] as Map).keys, ['name', 'aliases', 'prompt']);
-
-    expect(
-      MossLiveProtocol.endpoint().queryParameters['model'],
-      MossLiveProtocol.model,
-    );
-    expect(
-      MossLiveProtocol.endpoint(modelId: MossLiveProtocol.modelV11)
-          .queryParameters['model'],
-      'moss-live-1.1',
-    );
+  test('MOSS 旧偏好沿用 1.1，直连和设置页使用同一模型', () {
+    final provider = LiveVoiceProvider.parse('moss_live');
+    expect(provider, LiveVoiceProvider.mossLive);
+    expect(MossLiveProtocol.endpoint().queryParameters, {'model': provider.modelId});
   });
 
   test('MOSS 转写事件带整句文本', () {

@@ -789,10 +789,24 @@ test('WATCHOUT_TOOLS schemas use single-string JSON Schema types and handlers to
     trigger: '淘宝下单前',
     advice: '核对收货地址是不是家里还是公司',
     app_packages: [],
+    time: '',
+    days: [],
     opening_hint: '',
     purpose: '',
   });
   assert.equal(lesson.action, 'add');
+  assert.equal(lesson.lesson.time, null);
+  assert.equal(lesson.lesson.days, null);
+  const sesameEmptyScheduled = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '测试',
+    advice: '建议',
+    time: '',
+    days: [],
+  });
+  assert.equal(sesameEmptyScheduled.lesson.time, null);
+  assert.equal(sesameEmptyScheduled.lesson.days, null);
+  await handlers.watchout_lesson({action: 'delete', id: sesameEmptyScheduled.lesson.id});
   const lessons = await handlers.watchout_lesson({
     action: 'list',
     id: '',
@@ -822,6 +836,165 @@ test('WATCHOUT_TOOLS schemas use single-string JSON Schema types and handlers to
   assert.equal(withPlan.plan_markdown, syntheticPlan.trim());
   assert.equal(withPlan.coach_guide.mode, 'full_duplex_voice_coach');
   assert.equal(withPlan.coach_guide.rules.length, 4);
+});
+
+test('watchout_lesson lightweight periodic time/days, active_lessons projection in watchout_today, clear & undo_last', async t => {
+  // 2026-12-14 is Monday (weekday); 2026-12-12 is Saturday (weekend).
+  const env = fixture(t, {withOutline: false, clockMs: Date.parse('2026-12-14T08:10:00+08:00')});
+  writeFileSync(join(env.watchoutDir, 'outline.json'), JSON.stringify(SYNTHETIC_DAILY_OUTLINE_V1, null, 2));
+  // Legacy lessons.json entry without time/days fields remains compatible (defaults to null)
+  writeFileSync(join(env.watchoutDir, 'lessons.json'), JSON.stringify({
+    format: 'watchout-lessons-v1',
+    updated_at: '2026-12-12T08:00:00+08:00',
+    items: [
+      {
+        id: 'ls_legacy01',
+        trigger: '打开购物软件',
+        advice: '先看清单再下单',
+        app_packages: ['com.taobao.taobao'],
+        cooldown_minutes: 720,
+        enabled: true,
+      },
+    ],
+    history: [],
+  }, null, 2));
+  const {handlers} = env.wt;
+
+  // Input validation for invalid time & days
+  await expectCode(handlers.watchout_lesson({
+    action: 'add',
+    trigger: '打卡',
+    advice: '领积分',
+    time: '25:00',
+  }), 'invalid_watchout_lesson_time');
+  await expectCode(handlers.watchout_lesson({
+    action: 'add',
+    trigger: '打卡',
+    advice: '领积分',
+    time: 'bad+10m',
+  }), 'invalid_watchout_lesson_time');
+  await expectCode(handlers.watchout_lesson({
+    action: 'add',
+    trigger: '打卡',
+    advice: '领积分',
+    time: '09:20',
+    days: ['funday'],
+  }), 'invalid_watchout_lesson_days');
+
+  // Add fixed-time weekday lesson & relative-anchor daily lesson & disabled lesson
+  const checkin = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '每日早间打卡领积分',
+    advice: '顺手点一下签到领积分',
+    time: '09:20',
+    days: ['Weekday'],
+  });
+  assert.equal(checkin.lesson.time, '09:20');
+  assert.deepEqual(checkin.lesson.days, ['weekday']);
+
+  const wakeLesson = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '起床后三十分钟喝温水',
+    advice: '倒一杯温水慢慢喝',
+    time: 'W+30m',
+  });
+  assert.equal(wakeLesson.lesson.time, 'W+30m');
+  assert.equal(wakeLesson.lesson.days, null);
+
+  await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '已禁用提醒',
+    advice: '不应出现在 active_lessons',
+    time: '11:00',
+    enabled: false,
+  });
+
+  // Weekday (Monday 2026-12-14) before wake: W=08:00 -> W+30m=08:30, weekday lesson applies_today=true
+  let mon = await handlers.watchout_today({});
+  assert.equal(mon.weekday, 'mon');
+  assert.equal(mon.active_lessons.length, 3);
+  const monLegacy = mon.active_lessons.find(l => l.id === 'ls_legacy01');
+  assert.deepEqual(monLegacy, {
+    id: 'ls_legacy01',
+    trigger: '打开购物软件',
+    advice: '先看清单再下单',
+    app_packages: ['com.taobao.taobao'],
+    cooldown_minutes: 720,
+    time: null,
+    resolved_time: null,
+    days: null,
+    applies_today: true,
+  });
+  const monCheckin = mon.active_lessons.find(l => l.id === checkin.lesson.id);
+  assert.equal(monCheckin.time, '09:20');
+  assert.equal(monCheckin.resolved_time, '09:20');
+  assert.deepEqual(monCheckin.days, ['weekday']);
+  assert.equal(monCheckin.applies_today, true);
+  const monWake = mon.active_lessons.find(l => l.id === wakeLesson.lesson.id);
+  assert.equal(monWake.time, 'W+30m');
+  assert.equal(monWake.resolved_time, '08:30');
+  assert.equal(monWake.days, null);
+  assert.equal(monWake.applies_today, true);
+
+  // Trigger wake at 08:40 on Monday -> W+30m shifts in sync to 09:10!
+  await handlers.watchout_item({action: 'wake', time: '08:40'});
+  mon = await handlers.watchout_today({});
+  assert.equal(mon.active_lessons.find(l => l.id === wakeLesson.lesson.id).resolved_time, '09:10');
+
+  // Weekend (Saturday 2026-12-12): W fallback is 09:30 -> W+30m=10:00, weekday lesson applies_today=false
+  const sat = await handlers.watchout_today({date: '2026-12-12'});
+  assert.equal(sat.weekday, 'sat');
+  const satCheckin = sat.active_lessons.find(l => l.id === checkin.lesson.id);
+  assert.equal(satCheckin.resolved_time, '09:20');
+  assert.equal(satCheckin.applies_today, false);
+  const satWake = sat.active_lessons.find(l => l.id === wakeLesson.lesson.id);
+  assert.equal(satWake.resolved_time, '10:00');
+  assert.equal(satWake.applies_today, true);
+
+  // Update with time: '' and days: [] clears schedule fields, and undo_last restores them cleanly
+  const cleared = await handlers.watchout_lesson({
+    action: 'update',
+    id: checkin.lesson.id,
+    time: '',
+    days: [],
+  });
+  assert.equal(cleared.lesson.time, null);
+  assert.equal(cleared.lesson.days, null);
+  let afterClear = await handlers.watchout_today({});
+  assert.equal(afterClear.active_lessons.find(l => l.id === checkin.lesson.id).time, null);
+  assert.equal(afterClear.active_lessons.find(l => l.id === checkin.lesson.id).resolved_time, null);
+  assert.equal(afterClear.active_lessons.find(l => l.id === checkin.lesson.id).days, null);
+
+  await handlers.watchout_lesson({action: 'undo_last'});
+  const afterUndo = await handlers.watchout_today({});
+  const restored = afterUndo.active_lessons.find(l => l.id === checkin.lesson.id);
+  assert.equal(restored.time, '09:20');
+  assert.equal(restored.resolved_time, '09:20');
+  assert.deepEqual(restored.days, ['weekday']);
+  assert.equal(restored.applies_today, true);
+
+  // Update with time: null / days: null also clears cleanly, and unknown anchor resolves to null gracefully
+  const nullCleared = await handlers.watchout_lesson({
+    action: 'update',
+    id: checkin.lesson.id,
+    time: null,
+    days: null,
+  });
+  assert.equal(nullCleared.lesson.time, null);
+  assert.equal(nullCleared.lesson.days, null);
+  const customAnchor = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '未知锚点测试',
+    advice: '降级返回 null 不报错',
+    time: 'X+10m',
+    days: ['mon', 'wed', 'fri'],
+  });
+  const finalMon = await handlers.watchout_today({});
+  const monCustom = finalMon.active_lessons.find(l => l.id === customAnchor.lesson.id);
+  assert.equal(monCustom.time, 'X+10m');
+  assert.equal(monCustom.resolved_time, null);
+  assert.deepEqual(monCustom.days, ['mon', 'wed', 'fri']);
+  assert.equal(monCustom.applies_today, true);
 });
 
 

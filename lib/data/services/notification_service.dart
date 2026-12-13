@@ -1,9 +1,48 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:memex/data/services/active_persona_chat_service.dart';
+import 'package:memex/data/services/file_system_service.dart';
+import 'package:memex/data/services/watchout/watchout_companion_service.dart';
+import 'package:memex/data/services/watchout/watchout_delivery_router.dart';
 import 'package:memex/utils/logger.dart';
+import 'package:memex/utils/user_storage.dart';
+
+@pragma('vm:entry-point')
+Future<void> watchoutNotificationTapBackground(
+  NotificationResponse response,
+) async {
+  final event = WatchoutDeliveryRouter.tryParseNotificationResponse(
+    actionId: response.actionId,
+    payload: response.payload,
+  );
+  if (event == null) return;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final userId = prefs.getString('current_user_id');
+    if (userId != null && userId.isNotEmpty) {
+      final dataRoot = await UserStorage.resolveDataRoot(userId);
+      await FileSystemService.init(dataRoot, startAssetServer: false);
+      WatchoutCompanionService.instance.setActiveUserId(userId);
+    }
+    await WatchoutCompanionService.instance.handleNotificationAction(event);
+  } catch (_) {}
+}
+
+bool _isWatchoutCardPayload(String? payload) {
+  if (payload == null || !payload.trimLeft().startsWith('{')) return false;
+  try {
+    final decoded = jsonDecode(payload);
+    return decoded is Map &&
+        decoded['kind']?.toString() == WatchoutDeliveryRouter.payloadKind;
+  } catch (_) {
+    return false;
+  }
+}
 
 typedef NotificationTapCallback = void Function(String? payload);
 
@@ -60,9 +99,27 @@ class NotificationService {
 
     await _plugin.initialize(
       initSettings,
+      onDidReceiveBackgroundNotificationResponse:
+          watchoutNotificationTapBackground,
       onDidReceiveNotificationResponse: (NotificationResponse response) {
+        final watchoutAction =
+            WatchoutDeliveryRouter.tryParseNotificationResponse(
+          actionId: response.actionId,
+          payload: response.payload,
+        );
+        if (watchoutAction != null) {
+          unawaited(
+            WatchoutCompanionService.instance
+                .handleNotificationAction(watchoutAction),
+          );
+          return;
+        }
         final payload = response.payload;
-        if (payload == null || payload.isEmpty) return;
+        if (payload == null ||
+            payload.isEmpty ||
+            _isWatchoutCardPayload(payload)) {
+          return;
+        }
         if (_onTap != null) {
           _onTap!(payload);
         } else {
