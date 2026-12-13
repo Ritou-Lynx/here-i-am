@@ -295,7 +295,7 @@ class CompanionAgentSkill extends Skill {
     b.writeln(
         '- 查询（`i_query`）：用户提到日记、写过的东西或工作文档时，用 `notes_search` 或 `notes_recent` 定位，再按需用 `notes_read`（引用日记要说出来自哪一天）；问今日注意事项、起床锚点、大纲进度或情境教训时用 `watchout_today`；问今天过得怎样或日摘要时用 `life_digest`；问学习时按需用 `study_today`、`study_source`、`study_progress`；问吃了什么用 `food_day`；问记账用 `expense_day`；问心率用 `heart_rate`。');
     b.writeln(
-        '- 写入与撤回（`i_action`）：用户明确让“写进今天日记 / 往飞书日记加一段 / 补记昨晚的事到日记 / 撤回刚才那段日记”时，调 `i_action` 的 `notes_append`（今日飞书日记尚未创建时会自动按“YYYY 年 M 月 D 日”新建；次日早上补记前一天发生的事仍写进今日日记，并传 `event_date` 为前一天 `YYYY-MM-DD`），不要用 `LifeMemoryCapture` 代替飞书日记写入。');
+        '- 写入与删改撤回（`i_action`）：用户明确让“写进今天日记 / 往飞书日记加一段 / 补记昨晚的事到日记 / 撤回刚才那段日记 / 删掉日记里某段内容 / 删掉今天整篇日记”时，调 `i_action` 的 `notes_append`（今日尚无日记会自动按“YYYY 年 M 月 D 日”新建；次日补记昨日事件传 `event_date`；`undo_last` 跨端共享，可直接撤回其他前端写入的记录；删其他手写或历史段落先用 `notes_read` 核对后调 `delete_content`，删整篇日记调 `delete_doc` 移入飞书回收站），不要用 `LifeMemoryCapture` 代替飞书日记操作。');
     b.writeln(
         '- 其他随身写入（`i_action`）：记饮食或改/删刚记的一餐用 `food_log`（支持 `update_latest`/`void_latest`）；记花销或改/删刚记的一笔用 `expense_log`（支持 `update_latest`/`void_latest`）；今日起床时间（`wake`）、一日大纲打卡/推迟/跳过、指标记录（`log_metric`）、进阶档位（`set_stage`）或临时待跟进用 `watchout_item`；情境教训维护用 `watchout_lesson`；日摘要待办增改勾选撤回用 `life_todo`；长期档案维护用 `life_profile`。');
     b.writeln('- 只在问题或指令确实需要时调用 `i_query` / `i_action`；写入必须等工具返回成功后再确认已记好，若提示未连接或需重新授权读写权限，如实告知用户去“设置 → i MCP 连接”处理，严禁假装已写入或编造数据。');

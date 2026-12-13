@@ -48,7 +48,7 @@ Tool buildIMcpActionTool({IMcpQueryService? service}) {
 可用写入工具：
 - food_log：记录、修改（update/update_latest）或作废删除（void/void_latest）饮食。
 - expense_log：记录、修改（update/update_latest）或作废删除（void/void_latest）花销。
-- notes_append：往今日飞书日记追加段落（append；若用户在次日早上补记昨晚/前一天发生的事，仍写入今日日记并传 event_date 为昨天 YYYY-MM-DD 以自动标注补记发生日）、撤回刚追加的最后一段（undo_last）或查看今日追加记录（list_today）。
+- notes_append：飞书日记管理（严格限定在「日记/日报」目录内）——往今日日记追加段落（append；次日早上补记昨晚/前一天发生的事仍写入今日日记并传 event_date 为昨天 YYYY-MM-DD）、跨端撤回最近追加的最后一段（undo_last，共享账本支持撤回任意前端写入的记录）、删除日记内指定的其他段落/小节/短语（delete_content，传 target_text 或 block_id）、将整篇日记移入飞书回收站（delete_doc），或查看今日追加记录（list_today）。
 - life_todo：查看、新增（add）、修改（edit）、完成（done）、放弃（drop）、重开（reopen）或撤回上一步（undo_last）日摘要待办。
 - life_profile：维护长期档案（get/set/pin/remove）。
 - watchout_item：记录今日起床锚点（wake）、一日大纲打卡/推迟/重开/跳过（done/snooze/reopen/skip）、记录每日追踪指标数值或累加次数（log_metric）、手动升降训练阶段档位（set_stage）、临时待跟进事项新增/修改/删除/撤回上一步（add/update/delete/undo_last），以及安静模式切换（set_mode）。

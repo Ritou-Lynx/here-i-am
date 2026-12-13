@@ -1,19 +1,9 @@
-## 2026-12-13 手机全双工通话接入 MOSS Live 1.1、官方音色与自定义 Voice ID
-- 设置与拨号统一使用 `moss-live-1.1`，旧的 `moss_live` 偏好和密钥沿用。默认声音保持不变，可选沐沐（男声）、暖暖（女声）。
-- 按[官方实时接口](https://platform.moss.cn/docs/reference/moss-live/)修正 12-12 结论。建会话后用独立的 `change_voice` 事件提交 `voice_name`，确认 `voice_changed.data.name` 匹配后再提交人设和规则。
-- 自检与通话共用握手流程，移除五次额外字段试探。自检按页面选择验证，关麦，保存后下次通话生效。
-- 新增「自定义 Voice ID」，可粘贴[音色库 ID](https://platform.moss.cn/docs/reference/voices-list/)。自动去除首尾空白，拦截空值和含空格的 ID。音色是否对当前账户可用以服务端回执为准。
-- 相关 Dart 静态分析退出码 0，语音协议、设置页与关键修复回归 100 项通过。自定义 ID 已离线验证请求和模拟回执。
-- 隔离构建 hereIAmV3 Debug APK 成功，包名正确，与上一本地 APK 签名一致。构建有既有 NDK 版本和 Kotlin 迁移提示。已按授权覆盖安装，回读 APK 与构建产物一致，主界面已在前台启动。未使用真实账户试听。
-
----
-
 ## 2026-12-13 随身林埃（Watch-out）定稿与 M1 MCP 读写删改闭环上线（PR #129）
 - 需求与路线图定稿：修订 `WATCHOUT_COMPANION_PRD.md` 与 `WATCHOUT_COMPANION_ROADMAP.md`，重排为 M1（MCP 闭环先行）→ M2（三档自适应提醒 + 有线/无耳机路由 + 包名白名单情境触发 + 线控随口记）→ M3（“宝贝/宝贝宝贝”本地唤醒词）→ M4（常驻通话旁路督导与外部编排）；心率臂带与床头哨兵降为纯可选挂件。
-- 飞书日记写入、自动建档与跨天补记：新增 `notes_diary_tools.mjs`（`notes_append`，04:00 日界追加并即时同步本地镜像，无当日日记时经 `folder_list` 防重后按真实命名“YYYY 年 M 月 D 日”自动新建，经 `docs +fetch --detail with-ids` 顶层 XML 块差异追踪 `block_id` 实现精确 `undo_last`、禁 `overwrite`）；支持 `event_date` 标记 `[补记 YYYY-MM-DD]`，并在 `notes_*` 与 `life_digest` 生成规则中按实际发生日归属。
+- 飞书日记写入、自动建档与删改闭环：新增 `notes_diary_tools.mjs`（`notes_append`，严格限定在日记文件夹内：04:00 日界追加并即时同步镜像，无当日日记时经 `folder_list` 防重后按“YYYY 年 M 月 D 日”自动新建，经 `docs +fetch --detail with-ids` 顶层 XML 块追踪实现跨前端共享 `undo_last`、支持 `delete_content` 按块/小节/短语删除其他内容及 `delete_doc` 将整篇日记移入飞书回收站、禁 `overwrite`）；支持 `event_date` 标记 `[补记 YYYY-MM-DD]`，并在 `notes_*` 与 `life_digest` 生成规则中按实际发生日归属。
 - 主线大纲 v1 与撤改闭环：新增 `watchout_tools.mjs`（`W/N/B` 动态锚点与 `wake` 平移、`days` 星期排期、`set_stage` 跨日进阶、`log_metric` 指标累加与周日 7 日均值/连续超阈值预警、临时跟进与情境教训增删改撤、一次性通话简报及 `i_context`/`i_chat_turn` 热注入）；`life_todo` 补齐 `add/edit/reopen/undo_last`；`expense_log`/`food_log` 新增 `update_latest/void_latest`；Schema 移除可选联合类型并容忍 Sesame 空串占位参数。
-- 多端权限、App 路由与候选：向 Sesame 开放全套读写工具；Core `expense_entries` 原地保留水位扩至 6 前端；手机端新增受控写入网关 `i_action`，打通文字侧提示词与 GPT-Live 语音通话前后台委托写入、MCP `HTTP 404` 会话自动重连及旧只读授权中文提示；`chatgpt_candidate.mjs` 新增 `WATCHOUT_M1_PATCHES`（server 候选 `26da8025`，oauth `ac7106c4`）。
-- 验证与生产部署：备用机生产（`HereIAm-RestoredServices`）已完成 Core 6 前端升级、`watchout.json` / `notes_diary.json` 与 `life_digest` 上线并实调打通读取；针对 Sesame 空串拒写与 App 文字/语音侧写入路由补齐修复（server 候选 `8a33c353` → `26da8025`），待备用机热换 MCP 候选并重装手机包完成真人写日记/撤回验收。
+- 多端权限、App 路由与候选：向 Sesame 开放全套读写工具；Core `expense_entries` 原地保留水位扩至 6 前端；手机端新增受控写入网关 `i_action`，打通文字侧提示词与 GPT-Live 语音通话前后台委托写入、MCP `HTTP 404` 会话自动重连及旧只读授权中文提示；`chatgpt_candidate.mjs` 新增 `WATCHOUT_M1_PATCHES`（server 候选 `36a82e4c`，oauth `ac7106c4`）。
+- 验证与生产部署：备用机生产（`HereIAm-RestoredServices`）已完成 Core 6 前端升级、`watchout.json` / `notes_diary.json` 与 `life_digest` 上线并实测通过飞书日记读写与撤回；已按用户确认开放跨端共享撤回及日记内其他内容删除/整篇移入回收站权限（新候选 `36a82e4c`），并授权合入 `v3-lab`。
 
 ---
 
@@ -36,12 +26,13 @@
 
 ---
 
-## 2026-12-12 MOSS 会话字段实测（音色结论已于 12-13 更正）
+## 2026-12-12 MOSS 音色实测：字段全被拒，音色确实是模型固定的
 - 起因：用户问 MOSS 能不能设成男声。协议层本来就没有音色项（`session.update` 只允许 persona + instructions），但官方文档另有「音色注册 / 音色设计」（产出 `voice_id`，标注供 TTS 用）。
 - 实测做法：自检加 5 次字段试探（`voice_id` / `voice` / `speaker` @ `moss-live-1.0`，再加 `moss-live-1.1` 的基线与 `voice_id`）。上游对未知字段是整条拒绝，一次只能试一个字段名。
-- 结果：`moss-live-1.0` 的三个字段名全部 `invalid_public_request`；`moss-live-1.1` 的 `voice_id` 同样被拒。当时漏测了独立的 `change_voice` 事件，误判为音色固定。
+- 结果：`moss-live-1.0` 的三个字段名全部 `invalid_public_request`；`moss-live-1.1` 的 `voice_id` 同样被拒。**结论：MOSS-Live 音色由模型固定，换不了男声。**
 - 附带发现：`moss-live-1.1` 对本账户可用（基线握手通过），而 App 现在用的是 1.0；1.1 是官方文档里的现役实时模型（语音 + 视频）。
 - 验证：`flutter analyze`（live_voice）退出码 0；live_voice / gpt_live 85 项单测通过。已覆盖安装（APK SHA-256 `7C9E38C2C69A468D3158E1D55ADDC007D8C98AEE29BBF927539A10F381967D34`）。
+- 想换男声走 Gemini 的预置音色（设置里已有选择器，手机上存的 `achird` 就是男声）。
 
 ---
 

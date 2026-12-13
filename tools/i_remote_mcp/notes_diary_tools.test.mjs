@@ -918,3 +918,148 @@ test('Chinese diary title matching, remote folder_list dedup before mirror runs,
   const delCall = calls.find(c => c.operation === 'doc_block_delete');
   assert.deepEqual(delCall.args.slice(-4), ['--start-block-id', 'blkNew1', '--end-block-id', 'blkNew2']);
 });
+
+test('cross-frontend undo description, delete_content (whole block, section, inline), delete_doc to recycle bin, and diary-folder confinement', async t => {
+  assert.match(NOTES_DIARY_TOOLS[0].description, /共享同一份追加账本/);
+  assert.match(NOTES_DIARY_TOOLS[0].description, /delete_content/);
+  assert.match(NOTES_DIARY_TOOLS[0].description, /delete_doc/);
+
+  const notesDir = makeMirrorFixture(t);
+  const stateDir = makeTempDir(t, 'notes-diary-del-');
+  const calls = [];
+  let currentXml = [
+    '<title id="doc20261212">2026-12-12 日记</title>',
+    '<p id="blkHand1">早上喝了热美式，顺路买了一个很难吃的牛角包。</p>',
+    '<h3 id="blkSecH">11:00 上午杂记</h3>',
+    '<p id="blkSecP1">上午写了周报草稿。</p>',
+    '<p id="blkSecP2">跟同事对了下周排期。</p>',
+    '<h3 id="blkNextH">14:00 下午计划</h3>',
+    '<p id="blkDup1">重复词测试段落甲</p>',
+    '<p id="blkDup2">重复词测试段落乙</p>',
+  ].join('\n');
+  let currentMd = [
+    '早上喝了热美式，顺路买了一个很难吃的牛角包。',
+    '',
+    '### 11:00 上午杂记',
+    '',
+    '上午写了周报草稿。',
+    '',
+    '跟同事对了下周排期。',
+    '',
+    '### 14:00 下午计划',
+    '',
+    '重复词测试段落甲',
+    '',
+    '重复词测试段落乙',
+  ].join('\n');
+
+  const { handlers } = createNotesDiaryTools({
+    config: {
+      format: 'notes-diary-v1',
+      notes_dir: notesDir,
+      diary_folder: '日记/日报',
+      parent_token: 'fldDiaryDec',
+    },
+    stateDir,
+    now: () => BASE_NOW,
+    runCli: async call => {
+      calls.push(call);
+      if (call.operation === 'doc_fetch_ids') return { markdown: currentXml };
+      if (call.operation === 'doc_fetch_md') return { markdown: currentMd };
+      if (call.operation === 'doc_block_delete') return { deleted: true };
+      if (call.operation === 'doc_str_delete') return { updated: true };
+      if (call.operation === 'doc_delete') return { deleted: true };
+      if (call.operation === 'folder_list') {
+        // Even if remote API briefly still lists deleted doc20261212, deletedTokens set must skip it
+        return { files: [{ name: '2026-12-12 日记', token: 'doc20261212', type: 'docx' }] };
+      }
+      if (call.operation === 'doc_create') {
+        return { document: { document_id: 'docRecreated1212' } };
+      }
+      if (call.operation === 'doc_append') {
+        return { document: { document_id: call.params.token, new_blocks: [{ block_id: 'blkRecreated1' }] } };
+      }
+      throw new Error(`unexpected op: ${call.operation}`);
+    },
+  });
+
+  // 1. Folder confinement: attempting delete_content or delete_doc on work-folder docWork1 is forbidden
+  await expectInputError(
+    handlers.notes_append({ action: 'delete_content', token: 'docWork1', target_text: '工作文件夹' }),
+    'notes_diary_doc_forbidden',
+  );
+  await expectInputError(
+    handlers.notes_append({ action: 'delete_doc', token: 'docWork1' }),
+    'notes_diary_doc_forbidden',
+  );
+
+  // 2. Ambiguous target_text fails closed without calling delete
+  await expectInputError(
+    handlers.notes_append({ action: 'delete_content', target_text: '重复词测试段落' }),
+    'notes_diary_ambiguous_target',
+  );
+  await expectInputError(
+    handlers.notes_append({ action: 'delete_content', target_text: '根本不存在的句子' }),
+    'notes_diary_content_not_found',
+  );
+
+  // 3. Inline text deletion inside a handwritten paragraph (whole_block: false)
+  currentMd = currentMd.replace('，顺路买了一个很难吃的牛角包', '');
+  const inlineDel = await handlers.notes_append({
+    action: 'delete_content',
+    target_text: '，顺路买了一个很难吃的牛角包',
+    whole_block: false,
+    text: '',
+    heading: '',
+  });
+  assert.equal(inlineDel.deleted, true);
+  assert.equal(inlineDel.mode, 'inline_text');
+  const strDelCall = calls.find(c => c.operation === 'doc_str_delete');
+  assert.deepEqual(strDelCall.args, [
+    'docs', '+update', '--as', 'user', '--doc', 'doc20261212',
+    '--doc-format', 'markdown', '--command', 'str_replace', '--pattern', '，顺路买了一个很难吃的牛角包', '--content', '',
+  ]);
+
+  // 4. Whole section deletion (delete_section: true on ### 11:00 上午杂记 -> deletes blkSecH..blkSecP2, stops before blkNextH!)
+  currentMd = '早上喝了热美式。\n\n### 14:00 下午计划\n\n重复词测试段落甲\n';
+  const secDel = await handlers.notes_append({
+    action: 'delete_content',
+    target_text: '11:00 上午杂记',
+    delete_section: true,
+  });
+  assert.equal(secDel.deleted, true);
+  assert.equal(secDel.mode, 'blocks');
+  assert.equal(secDel.removed_blocks, 3);
+  const blkDelCall = calls.find(c => c.operation === 'doc_block_delete');
+  assert.deepEqual(blkDelCall.args.slice(-4), ['--start-block-id', 'blkSecH', '--end-block-id', 'blkSecP2']);
+  assert.match(notesReadDoc(notesDir, { token: 'doc20261212' }).content, /### 14:00 下午计划/);
+
+  // 5. Entire diary doc deletion (delete_doc -> moves to Feishu Recycle Bin, purges mirror, allows clean re-creation)
+  const docDel = await handlers.notes_append({
+    action: 'delete_doc',
+    text: '',
+    heading: '',
+    target_text: '',
+  });
+  assert.deepEqual(docDel, {
+    action: 'delete_doc',
+    deleted: true,
+    moved_to_recycle_bin: true,
+    date: '2026-12-12',
+    token: 'doc20261212',
+    title: '2026-12-12 日记',
+  });
+  const driveDelCall = calls.find(c => c.operation === 'doc_delete');
+  assert.deepEqual(driveDelCall.args, [
+    'drive', '+delete', '--as', 'user', '--file-token', 'doc20261212', '--type', 'docx', '--yes',
+  ]);
+  assert.equal(existsSync(join(notesDir, '日记-日报', 'doc20261212.md')), false);
+  assert.equal(notesRecent(notesDir, { date: '2026-12-12', folder: '日记/日报' }, BASE_NOW).docs.length, 0);
+  assert.equal((await handlers.notes_append({ action: 'list_today' })).count, 0);
+
+  // Subsequent append on the same day creates a fresh doc instead of writing to trashed doc20261212
+  const recreated = await handlers.notes_append({ text: '删掉旧篇后重新写今天第一段。' });
+  assert.equal(recreated.created_doc, true);
+  assert.equal(recreated.token, 'docRecreated1212');
+  assert.equal(recreated.title, '2026 年 12 月 12 日');
+});

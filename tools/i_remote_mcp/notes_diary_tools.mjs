@@ -18,7 +18,7 @@ const NOTES_DIARY_TOKEN_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const NOTES_DIARY_BLOCK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const NOTES_DIARY_ENTRY_ID_RE = /^nd_[A-Za-z0-9_-]{4,64}$/;
 const NOTES_DIARY_FILE_RE = /^[^/\\\0]{1,80}\/[A-Za-z0-9_-]{1,128}\.md$/;
-const NOTES_DIARY_ACTIONS = Object.freeze(['append', 'undo_last', 'list_today']);
+const NOTES_DIARY_ACTIONS = Object.freeze(['append', 'undo_last', 'list_today', 'delete_content', 'delete_doc']);
 const NOTES_DIARY_LIMITS = Object.freeze({
   indexBytes: 16 * 1024 * 1024,
   fileBytes: 4 * 1024 * 1024,
@@ -36,27 +36,29 @@ export const NOTES_DIARY_TOOLS = Object.freeze([
   {
     name: 'notes_append',
     requiredScope: 'i.write',
-    description: '走在路上随口给飞书今日日记追加一段话（日记日以北京时间凌晨 04:00 为界，深夜 04:00 前仍归入前一天日记）。'
-      + ' action 默认 append：自动按 HH:mm（及可选单行小标题 heading）格式化追加到今日飞书日记末尾，次日早上补记昨晚/前一天 17:00 后的事但仍写进今日日记时可传 event_date（自动在标题加上 [补记 YYYY-MM-DD]）；若当天尚无日记且已配置 parent_token，会自动在飞书日记文件夹新建标题为「YYYY 年 M 月 D 日」的今日日记并写入，同时立即同步本地日记镜像副本（紧接着调 notes_read / notes_recent 即可读到）；'
-      + ' action 为 undo_last 时按记录的飞书块 ID 撤回该日最新一条（或指定 entry_id）经此工具追加的片段（包括自动新建日记的首条片段），绝不覆盖整篇文档；'
-      + ' action 为 list_today 时查看该日经此工具追加的记录与可撤回状态。',
+    description: '管理飞书日记的追加、跨端撤回、指定内容删除与整篇日记移入回收站（严格限定在配置的日记文件夹如「日记/日报」内，绝不触碰工作等其他目录；日记日以北京时间凌晨 04:00 为界，深夜 04:00 前仍归入前一天日记）。'
+      + ' action 默认 append：自动按 HH:mm（及可选单行小标题 heading）格式化追加到今日飞书日记末尾，次日早上补记昨晚/前一天 17:00 后的事但仍写进今日日记时可传 event_date（自动在标题加上 [补记 YYYY-MM-DD]）；若当天尚无日记且已配置 parent_token，会先查远程文件夹防重，再自动新建标题为「YYYY 年 M 月 D 日」的今日日记并写入，同时立即同步本地日记镜像；'
+      + ' action 为 undo_last：跨所有前端（Sesame、App、网页端等）共享同一份追加账本——只要用户要求撤回，任何前端均可直接撤回该日最新一条（或指定 entry_id）由任意前端经此工具写入的片段，无需顾虑写入来源；'
+      + ' action 为 delete_content：当用户明确要求删除某篇日记里的其他内容（包括手写段落或较早片段）时，传 target_text（建议先用 notes_read 核对原文片段；默认 whole_block=true 整块删除唯一匹配的段落，传 delete_section=true 且命中标题块时连同该小节正文一并删除，传 whole_block=false 时仅删除段内单行短语）或顶层 block_id（及可选 end_block_id）精确删除，绝不使用 overwrite 覆盖整篇文档；'
+      + ' action 为 delete_doc：当用户明确要求删除整篇日记文档时，将该篇日记（按 date 默认今日，或传日记文件夹内的 token）移入飞书云盘回收站，并立即同步清理本地镜像与账本；'
+      + ' action 为 list_today：查看该日跨前端追加记录与可撤回状态。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
           enum: [...NOTES_DIARY_ACTIONS],
-          description: '操作类型：append（默认，追加一段话）、undo_last（撤回刚追加的一段）、list_today（查看当日经此工具追加的记录）。',
+          description: '操作类型：append（默认，追加段落）、undo_last（跨端撤回最近追加的一段）、delete_content（删除日记内指定其他内容/小节）、delete_doc（将整篇日记移入飞书回收站）、list_today（查看当日追加记录）。',
         },
         text: {
           type: 'string',
           maxLength: 4000,
-          description: '要追加的正文（1..4000 字，action 为 append 时必填；undo_last / list_today 时勿传）。',
+          description: '要追加的正文（1..4000 字，仅 action 为 append 时必填；其他 action 勿传）。',
         },
         heading: {
           type: 'string',
           maxLength: 80,
-          description: '可选单行小标题（1..80 字，不得含换行），拼在时间后如 ### 14:30 路上随想；不需要时省略。',
+          description: '可选单行小标题（1..80 字，不得含换行），仅 append 时拼在时间后如 ### 14:30 路上随想。',
         },
         date: {
           type: 'string',
@@ -64,11 +66,36 @@ export const NOTES_DIARY_TOOLS = Object.freeze([
         },
         event_date: {
           type: 'string',
-          description: '可选事件实际发生日期 YYYY-MM-DD。当用户在次日早上补记昨晚/前一天 17:00 后的事情、但仍希望写在今天这篇日记里时传入（如昨天日期），标题会自动加上 [补记 YYYY-MM-DD] 标记以便摘要与检索准确归属发生日。',
+          description: '可选事件实际发生日期 YYYY-MM-DD。当用户在次日早上补记昨晚/前一天 17:00 后的事情、但仍希望写在今天这篇日记里时传入，标题会自动加上 [补记 YYYY-MM-DD]。',
         },
         entry_id: {
           type: 'string',
-          description: '可选记录 ID（nd_ 开头），仅 undo_last 时可指定撤回某条；append 时勿传。',
+          description: '可选记录 ID（nd_ 开头），仅 undo_last 时可指定撤回某条；支持撤回任意前端写入的记录。',
+        },
+        token: {
+          type: 'string',
+          description: '可选日记文档 token（仅 delete_content / delete_doc 可选；必须属于日记文件夹，非日记文档会被拒绝）。',
+        },
+        target_text: {
+          type: 'string',
+          maxLength: 4000,
+          description: 'delete_content 时要删除的目标原文片段或小标题文本（必须唯一命中，避免误删）。',
+        },
+        block_id: {
+          type: 'string',
+          description: 'delete_content 时可选直接指定要删除的飞书顶层块 ID（或起始块 ID）。',
+        },
+        end_block_id: {
+          type: 'string',
+          description: 'delete_content 按块区间删除时的可选结束顶层块 ID（需配合 block_id）。',
+        },
+        delete_section: {
+          type: 'boolean',
+          description: 'delete_content 命中标题块（h1..h6）时，是否连同该标题下直到下一个同级/上级标题前的正文块整节删除（默认 false）。',
+        },
+        whole_block: {
+          type: 'boolean',
+          description: 'delete_content 按 target_text 匹配时是否删除整个匹配段落块（默认 true；设为 false 时仅用单行短语匹配删除段内文字）。',
         },
       },
       additionalProperties: false,
@@ -281,7 +308,16 @@ function ndWriteSafeAtomic(root, parts, content) {
 }
 
 // ---------- Closed lark-cli builder and subprocess runner ----------
-const NOTES_DIARY_CLI_OPS = Object.freeze(['doc_append', 'doc_create', 'doc_block_delete', 'doc_fetch_md', 'doc_fetch_ids', 'folder_list']);
+const NOTES_DIARY_CLI_OPS = Object.freeze([
+  'doc_append',
+  'doc_create',
+  'doc_block_delete',
+  'doc_str_delete',
+  'doc_delete',
+  'doc_fetch_md',
+  'doc_fetch_ids',
+  'folder_list',
+]);
 
 export function buildNotesDiaryCliArgs(operation, params = {}) {
   if (!NOTES_DIARY_CLI_OPS.includes(operation) || !ndObject(params)) ndFail('notes_diary_command_not_allowed');
@@ -333,6 +369,31 @@ export function buildNotesDiaryCliArgs(operation, params = {}) {
       : ['--start-block-id', firstId, '--end-block-id', lastId];
     return {
       args: ['docs', '+update', '--as', 'user', '--doc', token, '--command', 'block_delete', ...rangeArgs],
+      content: undefined,
+    };
+  }
+  if (operation === 'doc_str_delete') {
+    if (Object.keys(params).some(k => k !== 'token' && k !== 'pattern')) ndFail('notes_diary_command_not_allowed');
+    const { token, pattern } = params;
+    if (typeof token !== 'string' || !NOTES_DIARY_TOKEN_RE.test(token) || /^[-@]/.test(token)) ndFail('notes_diary_command_not_allowed');
+    if (typeof pattern !== 'string' || !pattern.trim() || [...pattern].length > NOTES_DIARY_LIMITS.textChars
+      || /^[-@]/.test(pattern) || /[\r\n\0]/.test(pattern)) {
+      ndFail('notes_diary_command_not_allowed');
+    }
+    return {
+      args: [
+        'docs', '+update', '--as', 'user', '--doc', token,
+        '--doc-format', 'markdown', '--command', 'str_replace', '--pattern', pattern, '--content', '',
+      ],
+      content: undefined,
+    };
+  }
+  if (operation === 'doc_delete') {
+    if (Object.keys(params).some(k => k !== 'token')) ndFail('notes_diary_command_not_allowed');
+    const { token } = params;
+    if (typeof token !== 'string' || !NOTES_DIARY_TOKEN_RE.test(token) || /^[-@]/.test(token)) ndFail('notes_diary_command_not_allowed');
+    return {
+      args: ['drive', '+delete', '--as', 'user', '--file-token', token, '--type', 'docx', '--yes'],
       content: undefined,
     };
   }
@@ -484,6 +545,7 @@ function ndReadLedger(stateDir) {
       created_at: typeof item.created_at === 'string' ? item.created_at : '',
       undone: item.undone,
       undone_at: typeof item.undone_at === 'string' ? item.undone_at : null,
+      ...(item.doc_deleted === true ? { doc_deleted: true } : {}),
     });
   }
   return { format: NOTES_DIARY_LEDGER_FORMAT, entries };
@@ -724,26 +786,138 @@ function ndSyncMirrorUndo({ notesDir, entry, fetchedContent, nowMs }) {
   return true;
 }
 
+function ndRemoveSubtextBestEffort(body, subtext) {
+  if (typeof subtext !== 'string' || !subtext.trim()) return body;
+  const target = subtext.replace(/\r\n/g, '\n').trim();
+  const first = body.indexOf(target);
+  if (first < 0 || body.indexOf(target, first + 1) >= 0) return body;
+  const before = body.slice(0, first), after = body.slice(first + target.length);
+  const merged = (before.replace(/[ \t]+$/, '') + after.replace(/^[ \t]+/, '')).replace(/\n{3,}/g, '\n\n').trim();
+  return merged.length === 0 ? '' : `${merged}\n`;
+}
+
+function ndSyncMirrorFetchedOrStrip({ notesDir, token, fetchedContent, stripText, nowMs }) {
+  const mirror = ndReadMirrorIndex(notesDir);
+  if (!mirror) return false;
+  const meta = mirror.byToken.get(token);
+  if (!meta) return false;
+  const existingRaw = ndReadSafeText(notesDir, [meta.topDir, `${token}.md`], NOTES_DIARY_LIMITS.fileBytes);
+  if (existingRaw === null && typeof fetchedContent !== 'string') return false;
+  const nowIso = new Date(nowMs).toISOString();
+  const modifiedSec = String(Math.floor(nowMs / 1000));
+  const split = existingRaw !== null ? ndSplitMirroredMarkdown(existingRaw) : { frontMatterLines: null, body: '' };
+  let nextBody;
+  if (typeof fetchedContent === 'string') {
+    const normalized = fetchedContent.replace(/\r\n/g, '\n');
+    nextBody = normalized.length === 0 ? '' : (normalized.endsWith('\n') ? normalized : `${normalized}\n`);
+  } else {
+    nextBody = ndRemoveSubtextBestEffort(split.body, stripText);
+  }
+  const rendered = ndRenderMirroredMarkdown({
+    frontMatterLines: split.frontMatterLines,
+    token,
+    title: meta.title,
+    folder: meta.folder,
+    url: meta.url,
+    modifiedIso: nowIso,
+    body: nextBody,
+  });
+  ndWriteSafeAtomic(notesDir, [meta.topDir, `${token}.md`], rendered);
+  const prevRawDoc = ndObject(mirror.raw.docs[token]) ? mirror.raw.docs[token] : {};
+  const nextDocs = {
+    ...mirror.raw.docs,
+    [token]: {
+      ...prevRawDoc,
+      modified_time: modifiedSec,
+      modified: nowIso,
+      chars: nextBody.length,
+    },
+  };
+  const nextIndex = { ...mirror.raw, docs: nextDocs };
+  ndWriteSafeAtomic(notesDir, ['index.json'], JSON.stringify(nextIndex, null, 2) + '\n');
+  return true;
+}
+
+function ndRemoveMirrorDoc(notesDir, token) {
+  const mirror = ndReadMirrorIndex(notesDir);
+  if (!mirror) return false;
+  const meta = mirror.byToken.get(token);
+  if (!meta) return false;
+  const existingFile = ndResolveExistingFile(notesDir, [meta.topDir, `${token}.md`], { allowMissingRoot: true });
+  if (existingFile !== null) {
+    try { ndFs.unlinkSync(existingFile); }
+    catch { ndFail('notes_diary_write_failed'); }
+  }
+  const nextDocs = { ...mirror.raw.docs };
+  delete nextDocs[token];
+  const nextIndex = { ...mirror.raw, docs: nextDocs };
+  ndWriteSafeAtomic(notesDir, ['index.json'], JSON.stringify(nextIndex, null, 2) + '\n');
+  return true;
+}
+
 const NOTES_DIARY_VOID_TAGS = new Set(['br', 'hr', 'img', 'col', 'source', 'cite', 'time', 'button', 'bookmark']);
 
-function ndExtractTopLevelXmlBlockIds(xml, docToken) {
+function ndXmlToPlainText(innerXml) {
+  if (typeof innerXml !== 'string' || !innerXml) return '';
+  return innerXml
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|li|div|tr|blockquote|h[1-6])>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ndParseTopLevelXmlBlocks(xml, docToken) {
   if (typeof xml !== 'string' || !xml) return [];
-  const ids = [];
-  let depth = 0;
+  const blocks = [];
+  let depth = 0, current = null;
   const tagRe = /<\/?([A-Za-z][A-Za-z0-9_-]*)\b([^>]*)>/g;
   for (const match of xml.matchAll(tagRe)) {
     const full = match[0], tag = match[1].toLowerCase(), attrs = match[2] ?? '';
     if (full.startsWith('</')) {
       if (depth > 0) depth--;
+      if (depth === 0 && current !== null) {
+        const inner = xml.slice(current.innerStart, match.index);
+        blocks.push({
+          id: current.id,
+          tag: current.tag,
+          text: ndXmlToPlainText(inner),
+        });
+        current = null;
+      }
       continue;
     }
     const selfClosing = full.endsWith('/>') || NOTES_DIARY_VOID_TAGS.has(tag);
     if (depth === 0 && tag !== 'title' && tag !== 'fragment') {
       const idMatch = attrs.match(/\b(?:block-)?id="([A-Za-z0-9_-]{1,128})"/);
       const id = idMatch ? idMatch[1] : null;
-      if (id && id !== docToken && !/^[-@]/.test(id) && !ids.includes(id)) ids.push(id);
+      const validId = id && id !== docToken && !/^[-@]/.test(id) ? id : null;
+      if (selfClosing) {
+        if (validId) blocks.push({ id: validId, tag, text: '' });
+      } else if (validId) {
+        current = { id: validId, tag, innerStart: match.index + full.length };
+      }
     }
     if (!selfClosing) depth++;
+  }
+  return blocks;
+}
+
+function ndExtractTopLevelXmlBlockIds(xml, docToken) {
+  const parsed = ndParseTopLevelXmlBlocks(xml, docToken);
+  const seen = new Set();
+  const ids = [];
+  for (const blk of parsed) {
+    if (!seen.has(blk.id)) {
+      seen.add(blk.id);
+      ids.push(blk.id);
+    }
   }
   return ids;
 }
@@ -795,12 +969,13 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
   }
 
   function resolveLedgerDoc(ledger, mirror, targetDate) {
+    const deletedTokens = new Set(ledger.entries.filter(e => e.doc_deleted === true).map(e => e.token));
     for (let i = ledger.entries.length - 1; i >= 0; i--) {
       const item = ledger.entries[i];
-      if (item.date !== targetDate || !NOTES_DIARY_TOKEN_RE.test(item.token)) continue;
+      if (item.date !== targetDate || !NOTES_DIARY_TOKEN_RE.test(item.token) || deletedTokens.has(item.token)) continue;
       if (mirror) {
         const doc = mirror.byToken.get(item.token);
-        if (!doc) continue;
+        if (!doc || doc.topName !== normalizedConfig.diary_folder) continue;
         if (ndResolveExistingFile(normalizedConfig.notes_dir, [doc.topDir, `${doc.token}.md`]) === null) continue;
         return { token: doc.token, title: doc.title };
       }
@@ -809,8 +984,75 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
     return null;
   }
 
+  async function resolveAuthorizedDiaryDoc({ tokenArg, targetDate, ledger, mirror }) {
+    const deletedTokens = new Set(ledger.entries.filter(e => e.doc_deleted === true).map(e => e.token));
+    if (tokenArg !== undefined) {
+      if (typeof tokenArg !== 'string' || !NOTES_DIARY_TOKEN_RE.test(tokenArg) || /^[-@]/.test(tokenArg)) {
+        ndFail('notes_diary_invalid_token');
+      }
+      if (mirror && mirror.byToken.has(tokenArg)) {
+        const meta = mirror.byToken.get(tokenArg);
+        if (meta.topName !== normalizedConfig.diary_folder) ndFail('notes_diary_doc_forbidden');
+        ndResolveExistingFile(normalizedConfig.notes_dir, [meta.topDir, `${meta.token}.md`]);
+        return { token: meta.token, title: meta.title };
+      }
+      const ledgerHit = [...ledger.entries].reverse().find(item => item.token === tokenArg && !deletedTokens.has(item.token));
+      if (ledgerHit) {
+        return { token: tokenArg, title: ledgerHit.title || targetDate };
+      }
+      if (normalizedConfig.parent_token) {
+        try {
+          const listed = await invokeCli('folder_list', { folderToken: normalizedConfig.parent_token });
+          if (Array.isArray(listed?.files)) {
+            const remoteHit = listed.files.find(f => ndObject(f) && f.type === 'docx' && f.token === tokenArg);
+            if (remoteHit) {
+              return { token: tokenArg, title: typeof remoteHit.name === 'string' ? remoteHit.name : targetDate };
+            }
+          }
+        } catch {
+          // Fall through to forbidden when token cannot be verified in diary_folder.
+        }
+      }
+      ndFail('notes_diary_doc_forbidden');
+    }
+
+    let target = resolveLedgerDoc(ledger, mirror, targetDate);
+    if (!target) {
+      const matched = ndMatchDiaryDoc(mirror, normalizedConfig.diary_folder, targetDate);
+      if (matched) {
+        ndResolveExistingFile(normalizedConfig.notes_dir, [matched.topDir, `${matched.token}.md`]);
+        target = { token: matched.token, title: matched.title };
+      }
+    }
+    if (!target && normalizedConfig.parent_token) {
+      try {
+        const listed = await invokeCli('folder_list', { folderToken: normalizedConfig.parent_token });
+        if (Array.isArray(listed?.files)) {
+          const remoteHit = listed.files.find(f => ndObject(f)
+            && f.type === 'docx'
+            && typeof f.token === 'string'
+            && NOTES_DIARY_TOKEN_RE.test(f.token)
+            && !deletedTokens.has(f.token)
+            && typeof f.name === 'string'
+            && ndTitleMatchesDate(f.name, targetDate));
+          if (remoteHit) {
+            target = { token: remoteHit.token, title: remoteHit.name };
+          }
+        }
+      } catch {
+        // Ignore remote listing error; doc_not_found raised below if unresolved.
+      }
+    }
+    if (!target) ndFail('notes_diary_doc_not_found');
+    return target;
+  }
+
   async function handleAppend(args, targetDate, nowMs) {
-    if (args.entry_id !== undefined) ndFail('invalid_request');
+    if (args.entry_id !== undefined || args.token !== undefined || args.target_text !== undefined
+      || args.block_id !== undefined || args.end_block_id !== undefined
+      || args.delete_section !== undefined || args.whole_block !== undefined) {
+      ndFail('invalid_request');
+    }
     let eventDate = targetDate;
     if (args.event_date !== undefined) {
       if (!ndValidDate(args.event_date)) ndFail('notes_diary_invalid_event_date');
@@ -862,6 +1104,7 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
     }
 
     if (!target && normalizedConfig.parent_token) {
+      const deletedTokens = new Set(ledger.entries.filter(e => e.doc_deleted === true).map(e => e.token));
       try {
         const listed = await invokeCli('folder_list', { folderToken: normalizedConfig.parent_token });
         if (Array.isArray(listed?.files)) {
@@ -869,6 +1112,7 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
             && f.type === 'docx'
             && typeof f.token === 'string'
             && NOTES_DIARY_TOKEN_RE.test(f.token)
+            && !deletedTokens.has(f.token)
             && typeof f.name === 'string'
             && ndTitleMatchesDate(f.name, targetDate));
           if (remoteHit) {
@@ -963,7 +1207,12 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
   }
 
   async function handleUndoLast(args, targetDate, nowMs) {
-    if (args.text !== undefined || args.heading !== undefined || args.event_date !== undefined) ndFail('invalid_request');
+    if (args.text !== undefined || args.heading !== undefined || args.event_date !== undefined
+      || args.token !== undefined || args.target_text !== undefined
+      || args.block_id !== undefined || args.end_block_id !== undefined
+      || args.delete_section !== undefined || args.whole_block !== undefined) {
+      ndFail('invalid_request');
+    }
     if (args.entry_id !== undefined && (typeof args.entry_id !== 'string' || !NOTES_DIARY_ENTRY_ID_RE.test(args.entry_id))) {
       ndFail('notes_diary_invalid_entry_id');
     }
@@ -1040,10 +1289,15 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
   }
 
   function handleListToday(args, targetDate) {
-    if (args.text !== undefined || args.heading !== undefined || args.entry_id !== undefined || args.event_date !== undefined) ndFail('invalid_request');
+    if (args.text !== undefined || args.heading !== undefined || args.entry_id !== undefined || args.event_date !== undefined
+      || args.token !== undefined || args.target_text !== undefined
+      || args.block_id !== undefined || args.end_block_id !== undefined
+      || args.delete_section !== undefined || args.whole_block !== undefined) {
+      ndFail('invalid_request');
+    }
     const ledger = ndReadLedger(stateDir);
     const entries = ledger.entries
-      .filter(item => item.date === targetDate)
+      .filter(item => item.date === targetDate && !(item.doc_deleted === true && item.chars_added === 0 && !item.fragment))
       .map(item => {
         const eventDate = item.event_date ?? item.date;
         return {
@@ -1067,7 +1321,239 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
     };
   }
 
-  const allowedKeys = ['action', 'text', 'heading', 'date', 'event_date', 'entry_id'];
+  async function handleDeleteContent(args, targetDate, nowMs) {
+    if (args.text !== undefined || args.heading !== undefined || args.event_date !== undefined || args.entry_id !== undefined) {
+      ndFail('invalid_request');
+    }
+    if (args.delete_section !== undefined && typeof args.delete_section !== 'boolean') ndFail('invalid_request');
+    if (args.whole_block !== undefined && typeof args.whole_block !== 'boolean') ndFail('invalid_request');
+    const hasTargetText = args.target_text !== undefined;
+    const hasBlockId = args.block_id !== undefined;
+    if ((hasTargetText && hasBlockId) || (!hasTargetText && !hasBlockId)) ndFail('invalid_request');
+    if (!hasBlockId && args.end_block_id !== undefined) ndFail('invalid_request');
+
+    const ledger = ndReadLedger(stateDir);
+    const mirror = ndReadMirrorIndex(normalizedConfig.notes_dir);
+    const targetDoc = await resolveAuthorizedDiaryDoc({
+      tokenArg: args.token,
+      targetDate,
+      ledger,
+      mirror,
+    });
+
+    const fetchedIds = await invokeCli('doc_fetch_ids', { token: targetDoc.token });
+    const xml = typeof fetchedIds?.markdown === 'string' ? fetchedIds.markdown : fetchedIds?.document?.content;
+    if (typeof xml !== 'string' || !xml.trim()) ndFail('notes_diary_cli_invalid_response');
+    const blocks = ndParseTopLevelXmlBlocks(xml, targetDoc.token);
+    if (blocks.length === 0) ndFail('notes_diary_content_not_found');
+
+    let startIdx = -1, endIdx = -1, cleanTarget = null, useInlineReplace = false;
+    if (hasBlockId) {
+      if (typeof args.block_id !== 'string' || !NOTES_DIARY_BLOCK_ID_RE.test(args.block_id) || /^[-@]/.test(args.block_id)) {
+        ndFail('notes_diary_invalid_block_id');
+      }
+      startIdx = blocks.findIndex(b => b.id === args.block_id);
+      if (startIdx < 0) ndFail('notes_diary_block_not_found');
+      if (args.end_block_id !== undefined) {
+        if (typeof args.end_block_id !== 'string' || !NOTES_DIARY_BLOCK_ID_RE.test(args.end_block_id) || /^[-@]/.test(args.end_block_id)) {
+          ndFail('notes_diary_invalid_block_id');
+        }
+        endIdx = blocks.findIndex(b => b.id === args.end_block_id);
+        if (endIdx < 0 || endIdx < startIdx) ndFail('notes_diary_block_not_found');
+      } else {
+        endIdx = startIdx;
+      }
+    } else {
+      if (typeof args.target_text !== 'string' || args.target_text.includes('\0')
+        || [...args.target_text].length > NOTES_DIARY_LIMITS.textChars) {
+        ndFail('notes_diary_invalid_target_text');
+      }
+      cleanTarget = args.target_text.replace(/\r\n/g, '\n').trim();
+      if (!cleanTarget) ndFail('notes_diary_invalid_target_text');
+      const normQuery = cleanTarget.replace(/^#{1,6}\s+/, '').replace(/\s+/g, ' ').trim();
+      if (!normQuery) ndFail('notes_diary_invalid_target_text');
+
+      const singleMatches = [];
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].text && blocks[i].text.includes(normQuery)) singleMatches.push(i);
+      }
+      if (singleMatches.length === 1) {
+        startIdx = singleMatches[0];
+        endIdx = singleMatches[0];
+      } else if (singleMatches.length > 1) {
+        const exactMatches = singleMatches.filter(i => blocks[i].text === normQuery);
+        if (exactMatches.length !== 1) ndFail('notes_diary_ambiguous_target');
+        startIdx = exactMatches[0];
+        endIdx = exactMatches[0];
+      } else {
+        // Multi-block contiguous span match (e.g. heading + body passed together)
+        const spanQuery = cleanTarget
+          .split('\n')
+          .map(line => line.replace(/^#{1,6}\s+/, '').trim())
+          .filter(Boolean)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const rangeHits = [];
+        for (let i = 0; i < blocks.length; i++) {
+          let acc = '';
+          for (let j = i; j < blocks.length && j - i < 12; j++) {
+            acc = acc ? `${acc} ${blocks[j].text}` : blocks[j].text;
+            if (acc.includes(spanQuery)) {
+              const withoutFirst = i < j ? blocks.slice(i + 1, j + 1).map(b => b.text).join(' ') : '';
+              if (i < j && withoutFirst.includes(spanQuery)) break;
+              rangeHits.push([i, j]);
+              break;
+            }
+          }
+        }
+        if (rangeHits.length === 0) ndFail('notes_diary_content_not_found');
+        if (rangeHits.length > 1) ndFail('notes_diary_ambiguous_target');
+        [startIdx, endIdx] = rangeHits[0];
+      }
+
+      if (args.whole_block === false && startIdx === endIdx && blocks[startIdx].text !== normQuery && !/[\r\n]/.test(cleanTarget)) {
+        useInlineReplace = true;
+      }
+    }
+
+    if (!useInlineReplace && args.delete_section === true && /^h[1-6]$/.test(blocks[startIdx].tag)) {
+      const level = Number(blocks[startIdx].tag.slice(1));
+      let scan = endIdx + 1;
+      while (scan < blocks.length) {
+        if (/^h[1-6]$/.test(blocks[scan].tag) && Number(blocks[scan].tag.slice(1)) <= level) break;
+        endIdx = scan;
+        scan++;
+      }
+    }
+
+    const removedIds = useInlineReplace ? [] : blocks.slice(startIdx, endIdx + 1).map(b => b.id);
+    const previewSource = useInlineReplace
+      ? cleanTarget
+      : blocks.slice(startIdx, endIdx + 1).map(b => b.text).filter(Boolean).join(' ');
+
+    if (useInlineReplace) {
+      await invokeCli('doc_str_delete', { token: targetDoc.token, pattern: cleanTarget });
+    } else {
+      await invokeCli('doc_block_delete', {
+        token: targetDoc.token,
+        firstId: removedIds[0],
+        lastId: removedIds[removedIds.length - 1],
+      });
+    }
+
+    let fetchedContent = null;
+    try {
+      const fetched = await invokeCli('doc_fetch_md', { token: targetDoc.token });
+      const md = typeof fetched?.markdown === 'string' ? fetched.markdown : fetched?.document?.content;
+      if (typeof md === 'string') fetchedContent = md;
+    } catch {
+      fetchedContent = null;
+    }
+    ndSyncMirrorFetchedOrStrip({
+      notesDir: normalizedConfig.notes_dir,
+      token: targetDoc.token,
+      fetchedContent,
+      stripText: cleanTarget ?? previewSource,
+      nowMs,
+    });
+
+    if (removedIds.length > 0) {
+      const removedSet = new Set(removedIds);
+      let ledgerDirty = false;
+      for (const item of ledger.entries) {
+        if (item.token === targetDoc.token && !item.undone && Array.isArray(item.block_ids)
+          && item.block_ids.length > 0 && item.block_ids.every(id => removedSet.has(id))) {
+          item.undone = true;
+          item.undone_at = new Date(nowMs).toISOString();
+          ledgerDirty = true;
+        }
+      }
+      if (ledgerDirty) ndWriteLedger(stateDir, ledger.entries);
+    }
+
+    return {
+      action: 'delete_content',
+      deleted: true,
+      mode: useInlineReplace ? 'inline_text' : 'blocks',
+      date: targetDate,
+      token: targetDoc.token,
+      title: targetDoc.title,
+      removed_blocks: removedIds.length,
+      preview: ndClip(previewSource, NOTES_DIARY_LIMITS.previewChars),
+    };
+  }
+
+  async function handleDeleteDoc(args, targetDate, nowMs) {
+    if (args.text !== undefined || args.heading !== undefined || args.event_date !== undefined
+      || args.entry_id !== undefined || args.target_text !== undefined
+      || args.block_id !== undefined || args.end_block_id !== undefined
+      || args.delete_section !== undefined || args.whole_block !== undefined) {
+      ndFail('invalid_request');
+    }
+
+    const ledger = ndReadLedger(stateDir);
+    const mirror = ndReadMirrorIndex(normalizedConfig.notes_dir);
+    const targetDoc = await resolveAuthorizedDiaryDoc({
+      tokenArg: args.token,
+      targetDate,
+      ledger,
+      mirror,
+    });
+
+    await invokeCli('doc_delete', { token: targetDoc.token });
+    ndRemoveMirrorDoc(normalizedConfig.notes_dir, targetDoc.token);
+
+    let touched = false;
+    const nowIso = new Date(nowMs).toISOString();
+    for (const item of ledger.entries) {
+      if (item.token === targetDoc.token) {
+        if (!item.undone) {
+          item.undone = true;
+          item.undone_at = nowIso;
+        }
+        item.doc_deleted = true;
+        touched = true;
+      }
+    }
+    if (!touched) {
+      ledger.entries.push({
+        entry_id: `nd_${ndCrypto.randomBytes(8).toString('hex')}`,
+        date: targetDate,
+        event_date: targetDate,
+        retrospective: false,
+        time: ndLocalClock(nowMs),
+        token: targetDoc.token,
+        title: targetDoc.title,
+        heading: null,
+        preview: '',
+        fragment: '',
+        mirror_suffix: '',
+        chars_added: 0,
+        created_doc: false,
+        block_ids: [],
+        created_at: nowIso,
+        undone: true,
+        undone_at: nowIso,
+        doc_deleted: true,
+      });
+    }
+    ndWriteLedger(stateDir, ledger.entries);
+
+    return {
+      action: 'delete_doc',
+      deleted: true,
+      moved_to_recycle_bin: true,
+      date: targetDate,
+      token: targetDoc.token,
+      title: targetDoc.title,
+    };
+  }
+
+  const allowedKeys = [
+    'action', 'text', 'heading', 'date', 'event_date', 'entry_id',
+    'token', 'target_text', 'block_id', 'end_block_id', 'delete_section', 'whole_block',
+  ];
   function normalizeInputArgs(rawArgs) {
     if (!ndObject(rawArgs) || Object.keys(rawArgs).some(key => !allowedKeys.includes(key))) {
       ndFail('invalid_request');
@@ -1076,14 +1562,19 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
       ? 'append'
       : rawArgs.action;
     const out = { action: rawAction };
-    for (const key of ['heading', 'date', 'event_date', 'entry_id']) {
+    for (const key of ['heading', 'date', 'event_date', 'entry_id', 'token', 'target_text', 'block_id', 'end_block_id']) {
       if (rawArgs[key] !== undefined && rawArgs[key] !== null && rawArgs[key] !== '') {
         out[key] = rawArgs[key];
       }
     }
+    for (const boolKey of ['delete_section', 'whole_block']) {
+      if (rawArgs[boolKey] !== undefined && rawArgs[boolKey] !== null && rawArgs[boolKey] !== '') {
+        out[boolKey] = rawArgs[boolKey];
+      }
+    }
     if (rawArgs.text !== undefined) {
       if (rawAction !== 'append' && (rawArgs.text === null || rawArgs.text === '')) {
-        // Ignore empty/null placeholder text sent by strict schema tool-callers on undo_last / list_today.
+        // Ignore empty/null placeholder text sent by strict schema tool-callers on non-append actions.
       } else {
         out.text = rawArgs.text;
       }
@@ -1109,6 +1600,8 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
         const targetDate = args.date ?? notesDiaryDayOf(nowMs);
         if (action === 'append') return handleAppend(args, targetDate, nowMs);
         if (action === 'undo_last') return handleUndoLast(args, targetDate, nowMs);
+        if (action === 'delete_content') return handleDeleteContent(args, targetDate, nowMs);
+        if (action === 'delete_doc') return handleDeleteDoc(args, targetDate, nowMs);
         return handleListToday(args, targetDate);
       });
     },

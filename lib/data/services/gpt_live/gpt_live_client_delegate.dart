@@ -314,7 +314,7 @@ class GptLiveClientDelegate {
 
 可用工具：
 - `i_query`：查询用户已授权的 i MCP 只读数据，包括飞书日记（notes_recent/notes_search/notes_read）、今日大纲与注意事项（watchout_today）、日摘要（life_digest）、学习（study_today/study_source/study_progress）、历史心率（heart_rate）、某日饮食（food_day）、某日记账（expense_day）。
-- `i_action`：在用户明确表达记录、打卡、修改或撤回意图时，执行受控写入——往飞书日记追加或撤回段落（notes_append；今日尚无日记会自动新建“YYYY 年 M 月 D 日”文档，次日补记昨日事件传 event_date）、一日大纲打卡/起床时间/指标/临时待跟进（watchout_item）、情境教训（watchout_lesson）、饮食记录与改删（food_log）、花销记账与改删（expense_log）、日摘要待办（life_todo）、长期档案（life_profile）。
+- `i_action`：在用户明确表达记录、打卡、修改、撤回或删除意图时，执行受控写入——飞书日记追加、跨端撤回、删除指定段落或将整篇日记移入飞书回收站（notes_append；今日尚无日记会自动新建“YYYY 年 M 月 D 日”文档，次日补记昨日事件传 event_date，undo_last 可跨端撤回其他前端写入的记录，delete_content 删指定段落，delete_doc 删整篇日记）、一日大纲打卡/起床时间/指标/临时待跟进（watchout_item）、情境教训（watchout_lesson）、饮食记录与改删（food_log）、花销记账与改删（expense_log）、日摘要待办（life_todo）、长期档案（life_profile）。
 - `coros_query`：查询用户的高驰（COROS）手表健康与运动数据（睡眠、心率、HRV、压力、恢复度、训练负荷、运动记录等）。注意高驰睡眠按起床日期归属：昨晚的睡眠查今天（$dateStr），X 日晚上的睡眠查 X+1 日；若对应日期无数据，不要拿相邻日期替代。
 
 回复要求：
