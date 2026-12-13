@@ -37,8 +37,8 @@ export const NOTES_DIARY_TOOLS = Object.freeze([
     name: 'notes_append',
     requiredScope: 'i.write',
     description: '走在路上随口给飞书今日日记追加一段话（日记日以北京时间凌晨 04:00 为界，深夜 04:00 前仍归入前一天日记）。'
-      + ' action 默认 append：自动按 HH:mm（及可选单行小标题 heading）格式化追加到今日飞书日记末尾，次日早上补记昨晚/前一天 17:00 后的事但仍写进今日日记时可传 event_date（自动在标题加上 [补记 YYYY-MM-DD]），若当天尚无日记且已配置 parent_token 会自动新建，并立即同步本地日记镜像副本（紧接着调 notes_read / notes_recent 即可读到）；'
-      + ' action 为 undo_last 时按记录的飞书块 ID 撤回该日最新一条（或指定 entry_id）经此工具追加的片段，绝不覆盖整篇文档；'
+      + ' action 默认 append：自动按 HH:mm（及可选单行小标题 heading）格式化追加到今日飞书日记末尾，次日早上补记昨晚/前一天 17:00 后的事但仍写进今日日记时可传 event_date（自动在标题加上 [补记 YYYY-MM-DD]）；若当天尚无日记且已配置 parent_token，会自动在飞书日记文件夹新建标题为「YYYY 年 M 月 D 日」的今日日记并写入，同时立即同步本地日记镜像副本（紧接着调 notes_read / notes_recent 即可读到）；'
+      + ' action 为 undo_last 时按记录的飞书块 ID 撤回该日最新一条（或指定 entry_id）经此工具追加的片段（包括自动新建日记的首条片段），绝不覆盖整篇文档；'
       + ' action 为 list_today 时查看该日经此工具追加的记录与可撤回状态。',
     inputSchema: {
       type: 'object',
@@ -46,35 +46,29 @@ export const NOTES_DIARY_TOOLS = Object.freeze([
         action: {
           type: 'string',
           enum: [...NOTES_DIARY_ACTIONS],
-          default: 'append',
           description: '操作类型：append（默认，追加一段话）、undo_last（撤回刚追加的一段）、list_today（查看当日经此工具追加的记录）。',
         },
         text: {
           type: 'string',
-          minLength: 1,
           maxLength: 4000,
-          description: '要追加的正文（1..4000 字，action 为 append 时必填）。',
+          description: '要追加的正文（1..4000 字，action 为 append 时必填；undo_last / list_today 时勿传）。',
         },
         heading: {
           type: 'string',
-          minLength: 1,
           maxLength: 80,
-          description: '可选单行小标题（1..80 字，不得含换行），拼在时间后如 ### 14:30 路上随想。',
+          description: '可选单行小标题（1..80 字，不得含换行），拼在时间后如 ### 14:30 路上随想；不需要时省略。',
         },
         date: {
           type: 'string',
-          pattern: '^\\d{4}-\\d{2}-\\d{2}' + NOTES_DIARY_END,
           description: '可选目标日记日期 YYYY-MM-DD，默认按北京时间 04:00 日界计算今日。',
         },
         event_date: {
           type: 'string',
-          pattern: '^\\d{4}-\\d{2}-\\d{2}' + NOTES_DIARY_END,
           description: '可选事件实际发生日期 YYYY-MM-DD。当用户在次日早上补记昨晚/前一天 17:00 后的事情、但仍希望写在今天这篇日记里时传入（如昨天日期），标题会自动加上 [补记 YYYY-MM-DD] 标记以便摘要与检索准确归属发生日。',
         },
         entry_id: {
           type: 'string',
-          pattern: '^nd_[A-Za-z0-9_-]{4,64}' + NOTES_DIARY_END,
-          description: '可选记录 ID（nd_ 开头），undo_last 时可指定撤回某条，不传则撤回该日最新一条未撤回的追加记录。',
+          description: '可选记录 ID（nd_ 开头），仅 undo_last 时可指定撤回某条；append 时勿传。',
         },
       },
       additionalProperties: false,
@@ -157,6 +151,10 @@ export function notesDiaryDayOf(time) {
   const p = ndTimeParts(time);
   const date = `${p.year}-${p.month}-${p.day}`;
   return Number(p.hour) < NOTES_DIARY_DAY_START_HOUR ? ndShiftDay(date, -1) : date;
+}
+export function notesDiaryTitleForDate(targetDate) {
+  const [y, m, d] = String(targetDate).split('-').map(Number);
+  return `${y} 年 ${m} 月 ${d} 日`;
 }
 function ndLocalClock(time) {
   const p = ndTimeParts(time);
@@ -283,7 +281,7 @@ function ndWriteSafeAtomic(root, parts, content) {
 }
 
 // ---------- Closed lark-cli builder and subprocess runner ----------
-const NOTES_DIARY_CLI_OPS = Object.freeze(['doc_append', 'doc_create', 'doc_block_delete', 'doc_fetch_md']);
+const NOTES_DIARY_CLI_OPS = Object.freeze(['doc_append', 'doc_create', 'doc_block_delete', 'doc_fetch_md', 'doc_fetch_ids', 'folder_list']);
 
 export function buildNotesDiaryCliArgs(operation, params = {}) {
   if (!NOTES_DIARY_CLI_OPS.includes(operation) || !ndObject(params)) ndFail('notes_diary_command_not_allowed');
@@ -307,12 +305,16 @@ export function buildNotesDiaryCliArgs(operation, params = {}) {
       && (typeof parentToken !== 'string' || !NOTES_DIARY_TOKEN_RE.test(parentToken) || /^[-@]/.test(parentToken))) {
       ndFail('notes_diary_command_not_allowed');
     }
-    if (typeof content !== 'string' || !content.length || content.includes('\0')) ndFail('notes_diary_command_not_allowed');
+    if (content !== undefined && (typeof content !== 'string' || !content.length || content.includes('\0'))) {
+      ndFail('notes_diary_command_not_allowed');
+    }
     return {
       args: [
-        'docs', '+create', '--as', 'user', '--doc-format', 'markdown', '--title', title,
+        'docs', '+create', '--as', 'user',
+        ...(content !== undefined ? ['--doc-format', 'markdown'] : []),
+        '--title', title,
         ...(parentToken ? ['--parent-token', parentToken] : []),
-        '--content', '@content.md',
+        ...(content !== undefined ? ['--content', '@content.md'] : []),
       ],
       content,
     };
@@ -331,6 +333,26 @@ export function buildNotesDiaryCliArgs(operation, params = {}) {
       : ['--start-block-id', firstId, '--end-block-id', lastId];
     return {
       args: ['docs', '+update', '--as', 'user', '--doc', token, '--command', 'block_delete', ...rangeArgs],
+      content: undefined,
+    };
+  }
+  if (operation === 'doc_fetch_ids') {
+    if (Object.keys(params).some(k => k !== 'token')) ndFail('notes_diary_command_not_allowed');
+    const { token } = params;
+    if (typeof token !== 'string' || !NOTES_DIARY_TOKEN_RE.test(token) || /^[-@]/.test(token)) ndFail('notes_diary_command_not_allowed');
+    return {
+      args: ['docs', '+fetch', '--as', 'user', '--doc', token, '--detail', 'with-ids'],
+      content: undefined,
+    };
+  }
+  if (operation === 'folder_list') {
+    if (Object.keys(params).some(k => k !== 'folderToken')) ndFail('notes_diary_command_not_allowed');
+    const { folderToken } = params;
+    if (typeof folderToken !== 'string' || !NOTES_DIARY_TOKEN_RE.test(folderToken) || /^[-@]/.test(folderToken)) {
+      ndFail('notes_diary_command_not_allowed');
+    }
+    return {
+      args: ['drive', 'files', 'list', '--as', 'user', '--folder-token', folderToken, '--page-size', '200', '--format', 'json'],
       content: undefined,
     };
   }
@@ -521,16 +543,36 @@ function ndReadMirrorIndex(notesDir) {
   return { raw, folders, docs, byToken };
 }
 
+function ndTitleMatchesPrimaryDate(title, targetDate) {
+  if (typeof title !== 'string' || !title) return false;
+  const [year, month, day] = targetDate.split('-');
+  const mNum = String(Number(month)), dNum = String(Number(day));
+  const mPat = month === mNum ? month : `(?:${month}|${mNum})`;
+  const dPat = day === dNum ? day : `(?:${day}|${dNum})`;
+  const cnRe = new RegExp('(?:^|\\D)' + year + '\\s*年\\s*' + mPat + '\\s*月\\s*' + dPat + '\\s*日');
+  if (cnRe.test(title)) return true;
+  const exactIsoRe = new RegExp('(?:^|\\D)' + year + '-' + month + '-' + day + '(?:\\D|' + NOTES_DIARY_END + ')');
+  return exactIsoRe.test(title);
+}
+
+function ndTitleMatchesDate(title, targetDate) {
+  if (ndTitleMatchesPrimaryDate(title, targetDate)) return true;
+  if (typeof title !== 'string' || !title) return false;
+  const [year, month, day] = targetDate.split('-');
+  const mNum = String(Number(month)), dNum = String(Number(day));
+  const mPat = month === mNum ? month : `(?:${month}|${mNum})`;
+  const dPat = day === dNum ? day : `(?:${day}|${dNum})`;
+  const fallbackRe = new RegExp('(?:^|\\D)' + year + '[-./]' + mPat + '[-./]' + dPat + '(?:\\D|' + NOTES_DIARY_END + ')');
+  return fallbackRe.test(title);
+}
+
 function ndMatchDiaryDoc(mirror, diaryFolder, targetDate) {
   if (!mirror) return null;
   const candidates = mirror.docs.filter(doc => doc.topName === diaryFolder);
   if (!candidates.length) return null;
-  const [year, month, day] = targetDate.split('-');
-  const exactRe = new RegExp('(?:^|\\D)' + year + '-' + month + '-' + day + '(?:\\D|' + NOTES_DIARY_END + ')');
-  const exact = candidates.find(doc => exactRe.test(doc.title));
-  if (exact) return exact;
-  const altRe = new RegExp('(?:^|\\D)(?:' + year + '\\.' + month + '\\.' + day + '|' + year + '/' + month + '/' + day + ')(?:\\D|' + NOTES_DIARY_END + ')');
-  return candidates.find(doc => altRe.test(doc.title)) ?? null;
+  return candidates.find(doc => ndTitleMatchesPrimaryDate(doc.title, targetDate))
+    ?? candidates.find(doc => ndTitleMatchesDate(doc.title, targetDate))
+    ?? null;
 }
 
 function ndSplitMirroredMarkdown(rawText) {
@@ -682,6 +724,30 @@ function ndSyncMirrorUndo({ notesDir, entry, fetchedContent, nowMs }) {
   return true;
 }
 
+const NOTES_DIARY_VOID_TAGS = new Set(['br', 'hr', 'img', 'col', 'source', 'cite', 'time', 'button', 'bookmark']);
+
+function ndExtractTopLevelXmlBlockIds(xml, docToken) {
+  if (typeof xml !== 'string' || !xml) return [];
+  const ids = [];
+  let depth = 0;
+  const tagRe = /<\/?([A-Za-z][A-Za-z0-9_-]*)\b([^>]*)>/g;
+  for (const match of xml.matchAll(tagRe)) {
+    const full = match[0], tag = match[1].toLowerCase(), attrs = match[2] ?? '';
+    if (full.startsWith('</')) {
+      if (depth > 0) depth--;
+      continue;
+    }
+    const selfClosing = full.endsWith('/>') || NOTES_DIARY_VOID_TAGS.has(tag);
+    if (depth === 0 && tag !== 'title' && tag !== 'fragment') {
+      const idMatch = attrs.match(/\b(?:block-)?id="([A-Za-z0-9_-]{1,128})"/);
+      const id = idMatch ? idMatch[1] : null;
+      if (id && id !== docToken && !/^[-@]/.test(id) && !ids.includes(id)) ids.push(id);
+    }
+    if (!selfClosing) depth++;
+  }
+  return ids;
+}
+
 function ndExtractBlockIds(data) {
   const raw = data?.document?.new_blocks;
   if (!Array.isArray(raw) || raw.length === 0) return [];
@@ -785,28 +851,69 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
       }
     }
 
-    let token, title, createdDoc = false, cliData;
+    async function fetchTopBlockIdsBestEffort(docToken) {
+      try {
+        const fetched = await invokeCli('doc_fetch_ids', { token: docToken });
+        const xml = typeof fetched?.markdown === 'string' ? fetched.markdown : fetched?.document?.content;
+        return typeof xml === 'string' ? ndExtractTopLevelXmlBlockIds(xml, docToken) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    if (!target && normalizedConfig.parent_token) {
+      try {
+        const listed = await invokeCli('folder_list', { folderToken: normalizedConfig.parent_token });
+        if (Array.isArray(listed?.files)) {
+          const remoteHit = listed.files.find(f => ndObject(f)
+            && f.type === 'docx'
+            && typeof f.token === 'string'
+            && NOTES_DIARY_TOKEN_RE.test(f.token)
+            && typeof f.name === 'string'
+            && ndTitleMatchesDate(f.name, targetDate));
+          if (remoteHit) {
+            target = { token: remoteHit.token, title: remoteHit.name };
+          }
+        }
+      } catch {
+        // Proceed to doc_create if folder listing is unsupported or offline.
+      }
+    }
+
+    let token, title, createdDoc = false, cliData, beforeBlockIds = null;
     if (target) {
       token = target.token;
       title = target.title;
+      beforeBlockIds = await fetchTopBlockIdsBestEffort(token);
       cliData = await invokeCli('doc_append', { token, content: fragment });
     } else {
       if (!normalizedConfig.parent_token) ndFail('notes_diary_doc_not_found');
-      title = targetDate;
-      cliData = await invokeCli('doc_create', {
+      title = notesDiaryTitleForDate(targetDate);
+      const createData = await invokeCli('doc_create', {
         title,
         parentToken: normalizedConfig.parent_token,
-        content: fragment,
       });
-      const createdId = cliData?.document?.document_id;
+      const createdId = createData?.document?.document_id;
       if (typeof createdId !== 'string' || !NOTES_DIARY_TOKEN_RE.test(createdId)) {
         ndFail('notes_diary_cli_invalid_response');
       }
       token = createdId;
       createdDoc = true;
+      beforeBlockIds = await fetchTopBlockIdsBestEffort(token);
+      cliData = await invokeCli('doc_append', { token, content: fragment });
+      if (ndExtractBlockIds(cliData).length === 0 && ndExtractBlockIds(createData).length > 0) {
+        cliData = createData;
+      }
     }
 
-    const blockIds = ndExtractBlockIds(cliData);
+    let blockIds = ndExtractBlockIds(cliData);
+    if (blockIds.length === 0 && Array.isArray(beforeBlockIds)) {
+      const afterBlockIds = await fetchTopBlockIdsBestEffort(token);
+      if (Array.isArray(afterBlockIds)) {
+        const beforeSet = new Set(beforeBlockIds);
+        blockIds = afterBlockIds.filter(id => !beforeSet.has(id));
+      }
+    }
     const { mirrorSuffix } = ndSyncMirrorAppend({
       notesDir: normalizedConfig.notes_dir,
       diaryFolder: normalizedConfig.diary_folder,
@@ -904,7 +1011,8 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
       let fetchedContent = null;
       try {
         const fetched = await invokeCli('doc_fetch_md', { token: entry.token });
-        if (typeof fetched?.document?.content === 'string') fetchedContent = fetched.document.content;
+        const md = typeof fetched?.markdown === 'string' ? fetched.markdown : fetched?.document?.content;
+        if (typeof md === 'string') fetchedContent = md;
       } catch {
         fetchedContent = null;
       }
@@ -960,6 +1068,29 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
   }
 
   const allowedKeys = ['action', 'text', 'heading', 'date', 'event_date', 'entry_id'];
+  function normalizeInputArgs(rawArgs) {
+    if (!ndObject(rawArgs) || Object.keys(rawArgs).some(key => !allowedKeys.includes(key))) {
+      ndFail('invalid_request');
+    }
+    const rawAction = rawArgs.action === undefined || rawArgs.action === null || rawArgs.action === ''
+      ? 'append'
+      : rawArgs.action;
+    const out = { action: rawAction };
+    for (const key of ['heading', 'date', 'event_date', 'entry_id']) {
+      if (rawArgs[key] !== undefined && rawArgs[key] !== null && rawArgs[key] !== '') {
+        out[key] = rawArgs[key];
+      }
+    }
+    if (rawArgs.text !== undefined) {
+      if (rawAction !== 'append' && (rawArgs.text === null || rawArgs.text === '')) {
+        // Ignore empty/null placeholder text sent by strict schema tool-callers on undo_last / list_today.
+      } else {
+        out.text = rawArgs.text;
+      }
+    }
+    return out;
+  }
+
   let serialQueue = Promise.resolve();
   const serialize = task => {
     const run = serialQueue.then(task, task);
@@ -968,9 +1099,9 @@ export function createNotesDiaryTools({ config, stateDir, now = () => Date.now()
   };
 
   const handlers = {
-    async notes_append(args = {}) {
-      if (!ndObject(args) || Object.keys(args).some(key => !allowedKeys.includes(key))) ndFail('invalid_request');
-      const action = args.action ?? 'append';
+    async notes_append(rawArgs = {}) {
+      const args = normalizeInputArgs(rawArgs);
+      const action = args.action;
       if (!NOTES_DIARY_ACTIONS.includes(action)) ndFail('notes_diary_invalid_action');
       if (args.date !== undefined && !ndValidDate(args.date)) ndFail('notes_diary_invalid_date');
       return serialize(async () => {

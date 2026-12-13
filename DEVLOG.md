@@ -8,12 +8,12 @@
 
 ---
 
-## 2026-12-12 随身林埃（Watch-out）定稿与 M1 MCP 读写删改闭环
+## 2026-12-13 随身林埃（Watch-out）定稿与 M1 MCP 读写删改闭环上线（PR #129）
 - 需求与路线图定稿：修订 `WATCHOUT_COMPANION_PRD.md` 与 `WATCHOUT_COMPANION_ROADMAP.md`，重排为 M1（MCP 闭环先行）→ M2（三档自适应提醒 + 有线/无耳机路由 + 包名白名单情境触发 + 线控随口记）→ M3（“宝贝/宝贝宝贝”本地唤醒词）→ M4（常驻通话旁路督导与外部编排）；心率臂带与床头哨兵降为纯可选挂件。
-- 飞书日记写入与跨天补记归属：新增 `notes_diary_tools.mjs`（`notes_append`，封闭 `lark-cli` 追加 04:00 日界今日日记并即时同步本地镜像，`undo_last` 按 `block_id` 精确撤回、禁 `overwrite`）；支持 `event_date` 自动写入 `[补记 YYYY-MM-DD]`，并在 `notes_*` 与 `life_digest` 日/周摘要生成规则中区分日记撰写日与事件实际发生日（解决次日早间补记前一日 17:00 后事件的归属）。
-- 主线大纲 v1 与撤改闭环：新增 `watchout_tools.mjs`，兼容 `watchout.daily_outline.v1` 动态锚点（`W/N/B` 工作日/周末默认及 `wake` 起床平移）、`days` 星期排期、`progressions` 跨日档位升降（`set_stage`）、`log_metric` 每日指标设值/累加与周日 7 日复盘均值及连续超阈值 `metric_alerts`、临时跟进与情境教训增删改撤、`target_frontend + TTL` 一次性通话简报，及 `i_context` 主线小抄与 `i_chat_turn` 到点 `due_watchout` 热注入；`life_todo`（及生成器 `mergeTodos`）补齐 `add/edit/reopen/undo_last`；`expense_log` 与 `food_log` 新增 `update_latest/void_latest`。
-- 多端权限与候选：向 Sesame 开放全部读写工具；Core `expense_entries` 扩充 `sesame`/`here_i_am_app` 来源并支持旧 schema 幂等升级；手机端新增受控写入网关 `i_action`、扩展 `i_query`、连接页请求 `i.read i.write`；`chatgpt_candidate.mjs` 新增 `WATCHOUT_M1_PATCHES`（server 候选 `8a33c353`，oauth `ac7106c4`）。
-- 验证：`tools/life_digest/life_digest.test.mjs`、`tools/i_core/expense_domains.test.mjs`、`tools/i_remote_mcp/*.test.mjs` 全过；相关 Dart 文件 `dart analyze` 退出码 0，Flutter 相关单测与 `critical_fixes_test` 全过。未构建/未部署，生产换包换候选及私有大纲接入待用户授权。
+- 飞书日记写入、自动建档与跨天补记：新增 `notes_diary_tools.mjs`（`notes_append`，04:00 日界追加并即时同步本地镜像，无当日日记时经 `folder_list` 防重后按真实命名“YYYY 年 M 月 D 日”自动新建，经 `docs +fetch --detail with-ids` 顶层 XML 块差异追踪 `block_id` 实现精确 `undo_last`、禁 `overwrite`）；支持 `event_date` 标记 `[补记 YYYY-MM-DD]`，并在 `notes_*` 与 `life_digest` 生成规则中按实际发生日归属。
+- 主线大纲 v1 与撤改闭环：新增 `watchout_tools.mjs`（`W/N/B` 动态锚点与 `wake` 平移、`days` 星期排期、`set_stage` 跨日进阶、`log_metric` 指标累加与周日 7 日均值/连续超阈值预警、临时跟进与情境教训增删改撤、一次性通话简报及 `i_context`/`i_chat_turn` 热注入）；`life_todo` 补齐 `add/edit/reopen/undo_last`；`expense_log`/`food_log` 新增 `update_latest/void_latest`；Schema 移除可选联合类型并容忍 Sesame 空串占位参数。
+- 多端权限、App 路由与候选：向 Sesame 开放全套读写工具；Core `expense_entries` 原地保留水位扩至 6 前端；手机端新增受控写入网关 `i_action`，打通文字侧提示词与 GPT-Live 语音通话前后台委托写入、MCP `HTTP 404` 会话自动重连及旧只读授权中文提示；`chatgpt_candidate.mjs` 新增 `WATCHOUT_M1_PATCHES`（server 候选 `26da8025`，oauth `ac7106c4`）。
+- 验证与生产部署：备用机生产（`HereIAm-RestoredServices`）已完成 Core 6 前端升级、`watchout.json` / `notes_diary.json` 与 `life_digest` 上线并实调打通读取；针对 Sesame 空串拒写与 App 文字/语音侧写入路由补齐修复（server 候选 `8a33c353` → `26da8025`），待备用机热换 MCP 候选并重装手机包完成真人写日记/撤回验收。
 
 ---
 

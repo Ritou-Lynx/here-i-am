@@ -11,6 +11,7 @@ import {
   createNotesDiaryTools,
   loadNotesDiaryConfig,
   notesDiaryDayOf,
+  notesDiaryTitleForDate,
   resolveNotesDiaryCli,
   runNotesDiaryCli,
 } from './notes_diary_tools.mjs';
@@ -224,9 +225,9 @@ test('04:00 Asia/Shanghai diary day boundary attributes pre-04:00 late night to 
   assert.equal(res.token, 'doc20261211');
   assert.equal(res.time, '02:30');
   assert.equal(res.created_doc, false);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].operation, 'doc_append');
-  assert.equal(calls[0].content, '### 02:30 深夜观影\n\n凌晨两点半看完一部老电影，记在昨晚日记里。\n');
+  const appendCalls = calls.filter(c => c.operation === 'doc_append');
+  assert.equal(appendCalls.length, 1);
+  assert.equal(appendCalls[0].content, '### 02:30 深夜观影\n\n凌晨两点半看完一部老电影，记在昨晚日记里。\n');
 
   const doc = notesReadDoc(notesDir, { token: 'doc20261211' });
   assert.match(doc.content, /昨天傍晚散步了一圈。\n\n### 02:30 深夜观影\n\n凌晨两点半看完一部老电影/);
@@ -270,12 +271,13 @@ test('append to existing diary updates Feishu via closed args and immediately sy
   assert.equal(appended.undoable, true);
   assert.ok(appended.chars_added > 0);
 
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].args, [
+  const appendCalls = calls.filter(c => c.operation === 'doc_append');
+  assert.equal(appendCalls.length, 1);
+  assert.deepEqual(appendCalls[0].args, [
     'docs', '+update', '--as', 'user', '--doc', 'doc20261212',
     '--doc-format', 'markdown', '--command', 'append', '--content', '@content.md',
   ]);
-  assert.equal(calls[0].content, '### 14:35 路上随想\n\n走在梧桐树下突然想到下周的分享会提纲。\n');
+  assert.equal(appendCalls[0].content, '### 14:35 路上随想\n\n走在梧桐树下突然想到下周的分享会提纲。\n');
 
   // Verify YAML front matter preserved (including url & folder) and modified updated
   const rawMd = readFileSync(join(notesDir, '日记-日报', 'doc20261212.md'), 'utf8');
@@ -308,7 +310,7 @@ test('missing diary doc: creates automatically when parent_token configured, or 
   });
   await expectInputError(noParent.handlers.notes_append({ text: '今天还没有日记' }), 'notes_diary_doc_not_found');
 
-  // Now with parent_token configured: auto-creates and syncs mirror + index.json
+  // Now with parent_token configured: checks folder_list, auto-creates Chinese title doc, appends content, and syncs mirror + index.json
   const stateWithParent = makeTempDir(t, 'notes-diary-withparent-');
   const calls = [];
   let clock = BASE_NOW;
@@ -323,46 +325,72 @@ test('missing diary doc: creates automatically when parent_token configured, or 
     now: () => clock,
     runCli: async call => {
       calls.push(call);
+      if (call.operation === 'folder_list') {
+        return { files: [] };
+      }
       if (call.operation === 'doc_create') {
         return {
           document: {
             document_id: 'docCreated1212',
-            new_blocks: [{ block_id: 'blkCreate1' }, { block_id: 'blkCreate2' }],
           },
+        };
+      }
+      if (call.operation === 'doc_fetch_ids') {
+        const appendCount = calls.filter(c => c.operation === 'doc_append').length;
+        if (appendCount === 0) {
+          return {
+            doc_id: 'docCreated1212',
+            markdown: '<title id="docCreated1212">2026 年 12 月 12 日</title>\n',
+          };
+        }
+        if (appendCount === 1) {
+          return {
+            doc_id: 'docCreated1212',
+            markdown: '<title id="docCreated1212">2026 年 12 月 12 日</title>\n<h3 id="blkCreate1">14:35</h3>\n<p id="blkCreate2">新建今天第一段日记。</p>\n',
+          };
+        }
+        return {
+          doc_id: 'docCreated1212',
+          markdown: '<title id="docCreated1212">2026 年 12 月 12 日</title>\n<h3 id="blkCreate1">14:35</h3>\n<p id="blkCreate2">新建今天第一段日记。</p>\n<h3 id="blkAppend3">15:00</h3>\n<ul id="blkAppend4"><li id="blkChildLi">下午三点补充第二段。</li></ul>\n',
         };
       }
       return {
         document: {
           document_id: 'docCreated1212',
-          new_blocks: [{ block_id: 'blkAppend3' }],
+          new_blocks: [],
         },
       };
     },
   });
 
+  assert.equal(notesDiaryTitleForDate('2026-12-09'), '2026 年 12 月 9 日');
   const first = await withParent.handlers.notes_append({ text: '新建今天第一段日记。' });
   assert.equal(first.created_doc, true);
   assert.equal(first.token, 'docCreated1212');
-  assert.equal(first.title, '2026-12-12');
+  assert.equal(first.title, '2026 年 12 月 12 日');
   assert.equal(first.undoable, true);
-  assert.deepEqual(calls[0].args, [
-    'docs', '+create', '--as', 'user', '--doc-format', 'markdown',
-    '--title', '2026-12-12', '--parent-token', 'fldDiaryDec2026', '--content', '@content.md',
+  const createCall = calls.find(c => c.operation === 'doc_create');
+  assert.deepEqual(createCall.args, [
+    'docs', '+create', '--as', 'user', '--title', '2026 年 12 月 12 日', '--parent-token', 'fldDiaryDec2026',
   ]);
-  assert.equal(calls[0].content, '### 14:35\n\n新建今天第一段日记。\n');
+  const firstAppendCall = calls.find(c => c.operation === 'doc_append');
+  assert.equal(firstAppendCall.content, '### 14:35\n\n新建今天第一段日记。\n');
 
   // Immediately readable via notesReadDoc
   const createdRead = notesReadDoc(notesDir, { token: 'docCreated1212' });
-  assert.equal(createdRead.title, '2026-12-12');
+  assert.equal(createdRead.title, '2026 年 12 月 12 日');
   assert.equal(createdRead.top, '日记/日报');
   assert.equal(createdRead.content, '### 14:35\n\n新建今天第一段日记。\n');
 
-  // Second append on the same day reuses docCreated1212 via doc_append
+  // Second append on the same day reuses docCreated1212 via doc_append and records only top-level XML block IDs (ignoring nested <li id="blkChildLi">)
   clock += 25 * 60 * 1000; // 15:00
   const second = await withParent.handlers.notes_append({ text: '下午三点补充第二段。' });
   assert.equal(second.created_doc, false);
   assert.equal(second.token, 'docCreated1212');
-  assert.equal(calls[1].operation, 'doc_append');
+  assert.equal(second.undoable, true);
+  const savedLedger = JSON.parse(readFileSync(join(stateWithParent, 'notes_diary_ledger.json'), 'utf8'));
+  assert.deepEqual(savedLedger.entries[0].block_ids, ['blkCreate1', 'blkCreate2']);
+  assert.deepEqual(savedLedger.entries[1].block_ids, ['blkAppend3', 'blkAppend4']);
   assert.equal(
     notesReadDoc(notesDir, { token: 'docCreated1212' }).content,
     '### 14:35\n\n新建今天第一段日记。\n\n### 15:00\n\n下午三点补充第二段。\n',
@@ -737,11 +765,12 @@ test('retrospective morning catch-up append with event_date tags heading [补记
     text: '昨晚下班后去吃了潮汕牛肉火锅，九点半回家看书。',
     event_date: '2026-12-11',
   });
+  const appendCalls = () => calls.filter(c => c.operation === 'doc_append');
   assert.equal(retroPlain.date, '2026-12-12');
   assert.equal(retroPlain.event_date, '2026-12-11');
   assert.equal(retroPlain.retrospective, true);
   assert.equal(retroPlain.token, 'doc20261212');
-  assert.equal(calls[0].content, '### 09:20 [补记 2026-12-11]\n\n昨晚下班后去吃了潮汕牛肉火锅，九点半回家看书。\n');
+  assert.equal(appendCalls()[0].content, '### 09:20 [补记 2026-12-11]\n\n昨晚下班后去吃了潮汕牛肉火锅，九点半回家看书。\n');
 
   // 2. Retrospective append with heading -> ### 09:20 [补记 2026-12-11] 昨晚游泳
   const retroWithHeading = await handlers.notes_append({
@@ -752,7 +781,7 @@ test('retrospective morning catch-up append with event_date tags heading [补记
   assert.equal(retroWithHeading.date, '2026-12-12');
   assert.equal(retroWithHeading.event_date, '2026-12-11');
   assert.equal(retroWithHeading.retrospective, true);
-  assert.equal(calls[1].content, '### 09:20 [补记 2026-12-11] 昨晚游泳\n\n自由泳一千米，配速比上周稳。\n');
+  assert.equal(appendCalls()[1].content, '### 09:20 [补记 2026-12-11] 昨晚游泳\n\n自由泳一千米，配速比上周稳。\n');
 
   // 3. Same-day event_date === targetDate is NOT retrospective and omits [补记 ...]
   const sameDay = await handlers.notes_append({
@@ -762,7 +791,7 @@ test('retrospective morning catch-up append with event_date tags heading [补记
   assert.equal(sameDay.date, '2026-12-12');
   assert.equal(sameDay.event_date, '2026-12-12');
   assert.equal(sameDay.retrospective, false);
-  assert.equal(calls[2].content, '### 09:20\n\n早上到工位先冲了一杯挂耳。\n');
+  assert.equal(appendCalls()[2].content, '### 09:20\n\n早上到工位先冲了一杯挂耳。\n');
 
   // Mirror of today's diary doc contains the tagged retrospective headings
   const doc = notesReadDoc(notesDir, { token: 'doc20261212' });
@@ -792,4 +821,100 @@ test('retrospective morning catch-up append with event_date tags heading [补记
   await expectInputError(handlers.notes_append({ text: '相对目标日未来', date: '2026-12-10', event_date: '2026-12-11' }), 'notes_diary_future_event_date');
   await expectInputError(handlers.notes_append({ action: 'undo_last', event_date: '2026-12-11' }), 'invalid_request');
   await expectInputError(handlers.notes_append({ action: 'list_today', event_date: '2026-12-11' }), 'invalid_request');
+});
+
+test('Chinese diary title matching, remote folder_list dedup before mirror runs, and Sesame-style empty optional arguments', async t => {
+  // 1. Local mirror doc with Chinese unpadded title ("2026 年 12 月 9 日") matches 2026-12-09
+  const notesDir = makeMirrorFixture(t, [
+    {
+      token: 'docCn1209',
+      title: '2026 年 12 月 9 日',
+      folder: '日记/日报',
+      top: '日记-日报',
+      url: null,
+      modified: '2026-12-09T09:00:00.000Z',
+      body: '上午在办公室整理方案。',
+    },
+  ]);
+  const stateDir = makeTempDir(t, 'notes-diary-cn-');
+  const calls = [];
+  const { handlers } = createNotesDiaryTools({
+    config: {
+      format: 'notes-diary-v1',
+      notes_dir: notesDir,
+      diary_folder: '日记/日报',
+      parent_token: 'fldDiaryRoot',
+    },
+    stateDir,
+    now: () => Date.parse('2026-12-12T10:15:00+08:00'),
+    runCli: async call => {
+      calls.push(call);
+      if (call.operation === 'folder_list') {
+        return {
+          files: [
+            { name: '2026 年 12 月 12 日', token: 'docRemote1212', type: 'docx' },
+          ],
+        };
+      }
+      if (call.operation === 'doc_fetch_ids') {
+        const appendsFor1212 = calls.filter(c => c.operation === 'doc_append' && c.args.includes('docRemote1212')).length;
+        return {
+          markdown: appendsFor1212 === 0
+            ? '<title id="docRemote1212">2026 年 12 月 12 日</title>\n<p id="blkExisting">早上手写的开头</p>\n'
+            : '<title id="docRemote1212">2026 年 12 月 12 日</title>\n<p id="blkExisting">早上手写的开头</p>\n<h3 id="blkNew1">10:15</h3>\n<p id="blkNew2">通过语音追加的一段</p>\n',
+        };
+      }
+      if (call.operation === 'doc_fetch_md') {
+        return { document: { content: '早上手写的开头\n\n### 10:15\n\n通过语音追加的一段\n' } };
+      }
+      if (call.operation === 'doc_block_delete') {
+        return { deleted: true };
+      }
+      if (call.operation === 'doc_append' && call.args.includes('docRemote1212')) {
+        return { document: { document_id: 'docRemote1212' } }; // Real lark-cli 1.0.98 omits new_blocks on text appends
+      }
+      return { document: { new_blocks: [{ block_id: `blk_${calls.length}` }] } };
+    },
+  });
+
+  // Matches existing Chinese-titled mirror doc for 2026-12-09 AND tolerates Sesame empty-string optional args
+  const cnMatch = await handlers.notes_append({
+    action: '',
+    text: '补充一条九号记录',
+    heading: '',
+    date: '2026-12-09',
+    event_date: '',
+    entry_id: '',
+  });
+  assert.equal(cnMatch.created_doc, false);
+  assert.equal(cnMatch.token, 'docCn1209');
+  assert.equal(cnMatch.title, '2026 年 12 月 9 日');
+
+  // Remote folder_list finds user-created Feishu doc for 2026-12-12 before 30-min mirror runs -> reuses docRemote1212 without doc_create!
+  const remoteMatch = await handlers.notes_append({
+    action: 'append',
+    text: '通过语音追加的一段',
+    heading: null,
+    date: null,
+    event_date: null,
+    entry_id: null,
+  });
+  assert.equal(remoteMatch.created_doc, false);
+  assert.equal(remoteMatch.token, 'docRemote1212');
+  assert.equal(remoteMatch.undoable, true);
+  assert.equal(calls.some(c => c.operation === 'doc_create'), false);
+
+  // Undo with Sesame empty-string padding deletes only blkNew1..blkNew2, leaving blkExisting untouched
+  const undone = await handlers.notes_append({
+    action: 'undo_last',
+    text: '',
+    heading: '',
+    date: '',
+    event_date: '',
+    entry_id: '',
+  });
+  assert.equal(undone.undone, true);
+  assert.equal(undone.removed_blocks, 2);
+  const delCall = calls.find(c => c.operation === 'doc_block_delete');
+  assert.deepEqual(delCall.args.slice(-4), ['--start-block-id', 'blkNew1', '--end-block-id', 'blkNew2']);
 });

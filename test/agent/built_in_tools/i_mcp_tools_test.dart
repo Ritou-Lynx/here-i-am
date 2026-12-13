@@ -202,6 +202,20 @@ void main() {
         output,
         'i MCP 当前仍是旧的只读授权，请到设置 → i MCP 连接页断开并重新授权以开启读写权限',
       );
+
+      final cnScopeFake = _FakeIMcpQueryService(
+        connected: true,
+        isErrorResult: true,
+        resultText: '写回需要重新授权，请断开并重连。',
+      );
+      final cnOutput = await buildIMcpActionTool(service: cnScopeFake).executable!({
+        'tool': 'notes_append',
+        'arguments': {'action': 'append', 'text': '走在路上加一段日记'},
+      });
+      expect(
+        cnOutput,
+        'i MCP 当前仍是旧的只读授权，请到设置 → i MCP 连接页断开并重新授权以开启读写权限',
+      );
     });
 
     test('returns reauthorization guidance on thrown insufficient_scope or 403 errors', () async {

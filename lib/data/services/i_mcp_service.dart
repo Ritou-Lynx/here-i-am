@@ -189,6 +189,13 @@ class IMcpService implements IMcpQueryService {
     try {
       return await client.callTool(name, arguments: arguments);
     } catch (error) {
+      if (_isSessionMissing(error)) {
+        final reconnected = await _reconnectWithStoredToken();
+        if (reconnected != null) {
+          return reconnected.callTool(name, arguments: arguments);
+        }
+        rethrow;
+      }
       if (!_isUnauthorized(error)) rethrow;
       final userId = await UserStorage.getUserId();
       final serverUrl = await storedServerUrl(userId: userId);
@@ -214,7 +221,17 @@ class IMcpService implements IMcpQueryService {
     if (client == null || !client.isConnected) {
       throw IMcpException(_lastError ?? '还没连接 i MCP，请到设置里连接');
     }
-    return client.listTools();
+    try {
+      return await client.listTools();
+    } catch (error) {
+      if (_isSessionMissing(error)) {
+        final reconnected = await _reconnectWithStoredToken();
+        if (reconnected != null) {
+          return reconnected.listTools();
+        }
+      }
+      rethrow;
+    }
   }
 
   Future<void> disconnect({String? userId}) async {
@@ -286,9 +303,30 @@ class IMcpService implements IMcpQueryService {
     _client = null;
   }
 
+  Future<McpClient?> _reconnectWithStoredToken() async {
+    final userId = await UserStorage.getUserId();
+    final serverUrl = await storedServerUrl(userId: userId);
+    final token = userId == null ? null : await _tokenStorage(userId).load();
+    if (userId == null || serverUrl == null || token == null) return null;
+    try {
+      await _connect(serverUrl, token.accessToken);
+      return _client;
+    } catch (e) {
+      _logger.warning('i MCP session re-initialize failed: $e');
+      return null;
+    }
+  }
+
   bool _isUnauthorized(Object error) =>
       error.toString().contains('HTTP 401') ||
       error.toString().contains('status code of 401');
+
+  bool _isSessionMissing(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('http 404') ||
+        text.contains('status code of 404') ||
+        text.contains('session not found');
+  }
 
   McpTokenStorage _tokenStorage(String userId) =>
       McpTokenStorage(userId: userId, serviceId: _iMcpStoragePrefix);

@@ -526,10 +526,27 @@ export function createLifeDigest({stateDir, now = () => Date.now(), mapError = e
       ...(section === 'all' ? {omitted:day.day?.omitted ?? [], sources_status:day.sources_status, pushes:ldPushes(root, date).map(p => ({at:p.at, text:p.text}))} : {})};
   }
 
-  function lifeTodo(input = {}) {
-    args(input, ['action', 'id', 'text']);
-    const action = input.action ?? 'list';
+  const stripEmpty = (obj, keys) => {
+    const out = {...obj};
+    for (const key of keys) {
+      if (out[key] === null || out[key] === '') delete out[key];
+    }
+    return out;
+  };
+
+  function lifeTodo(rawInput = {}) {
+    args(rawInput, ['action', 'id', 'text']);
+    const rawAction = rawInput.action === null || rawInput.action === '' ? undefined : rawInput.action;
+    const action = rawAction ?? 'list';
     if (!['list', 'add', 'edit', 'done', 'drop', 'reopen', 'undo_last'].includes(action)) ldFail('invalid_life_todo_action');
+    const unusedKeys = action === 'list' || action === 'undo_last'
+      ? ['id', 'text']
+      : action === 'add'
+        ? ['id']
+        : action === 'edit'
+          ? []
+          : ['text'];
+    const input = stripEmpty({...rawInput, action}, unusedKeys);
     const today = lifeDayOf(now());
     const state = ldTodoState(root, today);
     const {byId, open, files, records} = state;
@@ -589,10 +606,17 @@ export function createLifeDigest({stateDir, now = () => Date.now(), mapError = e
     return {action, id:item.id, text:item.text, recorded:true, note:action === 'done' ? '已划掉，定稿时同步进摘要。' : '已记为不做了，定稿时同步进摘要。'};
   }
 
-  function lifeProfile(input = {}) {
-    args(input, ['action', 'category', 'id', 'text']);
-    const action = input.action ?? 'get';
+  function lifeProfile(rawInput = {}) {
+    args(rawInput, ['action', 'category', 'id', 'text']);
+    const rawAction = rawInput.action === null || rawInput.action === '' ? undefined : rawInput.action;
+    const action = rawAction ?? 'get';
     if (!['get', 'set', 'pin', 'remove'].includes(action)) ldFail('invalid_life_profile_action');
+    const unusedKeys = action === 'get'
+      ? ['id', 'text', 'category']
+      : action === 'set'
+        ? ['id', 'category']
+        : ['category', 'text'];
+    const input = stripEmpty({...rawInput, action}, unusedKeys);
     if (action === 'get') {
       if (input.id !== undefined || input.text !== undefined) ldFail('invalid_request');
       if (input.category !== undefined && !LIFE_PROFILE_CATEGORIES.includes(input.category)) ldFail('invalid_life_profile_category');

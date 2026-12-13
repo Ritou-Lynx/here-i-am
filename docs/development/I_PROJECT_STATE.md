@@ -2,11 +2,11 @@
 
 本文件只写现状，供林埃（i）与各会话读取。2026-10-23 之前的逐日记录已移入 [历史归档](archive/I_PROJECT_STATE_HISTORY_20261023.md)，过程细节见 [DEVLOG](../../DEVLOG.md)，总指挥规则和计划见 [总指挥交接](handoffs/COMMANDER_HANDOFF_20261022.md)。
 
-## 当前状态（2026-11-22）
+## 当前状态（2026-12-13）
 
 ### 生产
-- schema6 Core 已上线（D1b，10-22 完成）。11-10 起现役登录任务为 `HereIAm-iCoreSchema6-app-mcp-20261110`：Core 包 `release-78e11df7`（manifest `ded493e5`，E3 记账随 #106 换入），MCP server 候选 `0a58eb1b`（E3 记账 + N2 笔记 + A1 App 只读前端 `here_i_am_app`，#119）。此前的 n2-notes-20261108（`4b1014e0`）、e3-expense、m1-digest、hr1-heart、n2-food 及更早任务停用保留，不删。
-- i MCP 现有工具：上下文与记忆（`i_context`、`i_chat_turn`、`i_recall`、`i_remember`）、饮食（`food_log`、`food_day`）、记账（`expense_log`、`expense_day`）、心率（`heart_rate`）、学习（`study_*`）、日摘要与待办（`life_digest`、`life_todo`）、飞书笔记只读（`notes_recent`、`notes_search`、`notes_read`）。各前端开放范围见对应 DEVLOG 条目。
+- 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 `w1-5caea261-20261213-01`：`server.mjs` `8a33c353`、`oauth.mjs` `ac7106c4`，最新飞书日记建档/撤回与 Sesame 空参容错补丁候选为 `server.mjs` `26da8025` 待热换；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。
+- i MCP 现有工具：上下文与记忆（`i_context` 含 `today_watchout` 热注入、`i_chat_turn` 含 `due_watchout` 到点提醒、`i_recall`、`i_remember`）、一日大纲与情境教训（`watchout_today`、`watchout_item`、`watchout_lesson`）、饮食（`food_log` 含 `update_latest/void_latest`、`food_day`）、记账（`expense_log` 含 `update_latest/void_latest`、`expense_day`）、心率（`heart_rate`）、学习（`study_*`）、生活摘要/待办/长期档案（`life_digest`、`life_todo` 含增删改重开撤回、`life_profile`）、飞书笔记与日记追加撤回（`notes_recent`、`notes_search`、`notes_read`、`notes_append`）。Sesame 已开放全套读写工具，手机端 `here_i_am_app` 开放只读查询 `i_query` 与受控领域写入 `i_action`。
 - 前端：claude_web、chatgpt_web、gemini_web、antigravity、sesame 都已与 Core 配对。Claude、ChatGPT、Antigravity、Sesame 真人验收通过；Gemini 能添加，但对话里工具调用不生效，用户 10-24 决定不再跟进。
 - 本机定时任务：`FeishuTutor-Daily`（06:30 学习账本）、`FeishuNotes-Mirror`（每 30 分钟加 19:20 笔记副本）、日摘要（04:30 定稿、07:30 晨间、19:30 白天版）。心率监听在本机 47866，经 tailscale serve 8447 访问。
 - 维护工具副本与换候选流程以最近一次部署合同为准（`docs/development/handoffs/RELAY_20261108_n2-notes-mcp.md`、`RELAY_20261108_e3-expense-deploy.md`）；以后换 MCP 候选以 app-mcp-20261110 任务为起点。维护脚本一律用 Windows PowerShell 5.1（pwsh 7 会误报 `login_core_port_invalid`）。
@@ -53,7 +53,7 @@
 - 摄像头按需查看 CAM2：CAM1 源码（#105）已合入但未接入 MCP server/候选，待硬件到货编译实测并做 CAM2 接入。
 
 ### 进行中（新增）
-- 2026-12-12 随身林埃（Watch-out）定稿与 M1 源码完成（未提交、未部署）：PRD 与路线图已按“M1 MCP 闭环 → M2 三档耳机/无耳机自适应提醒与包名触发 → M3 宝贝/宝贝宝贝本地唤醒词 → M4 通话旁路督导”定稿；M1 已实现 `notes_append`（飞书日记追加、块级撤回与 `event_date` 次日补记标记，配合 `notes_*` 及 `life_digest` 日/周摘要跨天发生日归属）、`watchout_today/watchout_item/watchout_lesson`（兼容 `watchout.daily_outline.v1` 动态 `W/N/B` 锚点与 `wake` 平移、星期排期、跨日进阶 `set_stage`、每日指标 `log_metric` 与周日 7 日复盘均值/连续超阈值预警、待跟进、情境教训、一次性通话简报及 `i_context`/`i_chat_turn` 热注入）、`life_todo`（含生成器 `mergeTodos`）增删改重开撤回、`expense_log`/`food_log` 的 `update_latest/void_latest`、Sesame 全工具开放与手机端受控写入网关 `i_action`（MCP server 候选 `8a33c353`、oauth `ac7106c4`，Core `expense_entries` 支持 `sesame`/`here_i_am_app` 幂等扩 schema）。Node MCP/Core/摘要单测与 Flutter 相关单测、`dart analyze` 全绿；待用户确认后接入私有 `outline.json` / `notes_diary.json` / `watchout.json` 并执行生产 Core+MCP 换候选，随后进入 M2。
+- 2026-12-13 随身林埃（Watch-out）M1 已部署生产并补齐联调发现的写日记修复（PR `#129`，`codex/watchout-m1-20261213`，待合入 `v3-lab`）：备用机生产已完成新 Core 6 前端记账 schema、MCP 候选 `8a33c353`、`life_digest` `5caea261` 及 `watchout.json` / `notes_diary.json` 上线，读取链路已打通；针对真人首测发现的飞书日记命名（统一按“YYYY 年 M 月 D 日”自动新建与匹配 + `folder_list` 防重 + `docs +fetch --detail with-ids` 顶层 XML 块 ID 追踪撤回）、Sesame 空串可选参数与纯字符串 Schema 兼容（新 `server.mjs` 候选 `26da8025`）、以及手机 App 文字对话/GPT-Live 语音委托 `i_action` 路由与 `HTTP 404` 会话重初始化已完成修复。待备用机热换 MCP 候选 `26da8025`、重装手机包并重新授权一次 `i MCP` 完成真人写日记/撤回验收。
 
 ### 之后
 - 随身林埃（Watch-out）M2–M4：M2 手机端三档提醒引擎 + 耳机/无耳机自适应播报 + 包名白名单情境触发 + 线控随口记；M3 `sherpa-onnx` 本地唤醒词（“宝贝 / 宝贝宝贝”）真机摸底与落地；M4 常驻通话旁路督导与外部编排。

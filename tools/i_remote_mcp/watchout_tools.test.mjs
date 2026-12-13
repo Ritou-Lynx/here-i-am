@@ -741,3 +741,66 @@ test('set_stage: manual advance & regress, cross-day persistence in state.json, 
   assert.equal(thu.progressions.core.stage_index, 2);
 });
 
+test('WATCHOUT_TOOLS schemas use single-string JSON Schema types and handlers tolerate Sesame empty optional arguments', async t => {
+  for (const tool of WATCHOUT_TOOLS) {
+    for (const [propName, propSchema] of Object.entries(tool.inputSchema.properties)) {
+      assert.equal(
+        Array.isArray(propSchema.type),
+        false,
+        `${tool.name}.${propName} must not use union array type in inputSchema`,
+      );
+    }
+  }
+
+  const env = fixture(t, {clockMs: Date.parse('2026-12-14T10:00:00+08:00')});
+  const {handlers} = createWatchoutTools({stateDir: env.stateDir, now: () => Date.parse('2026-12-14T10:00:00+08:00')});
+
+  const todayView = await handlers.watchout_today({date: '', include_completed: null, include_weekly: null});
+  assert.equal(todayView.date, '2026-12-14');
+
+  const added = await handlers.watchout_item({
+    action: 'add',
+    id: '',
+    query: '',
+    title: '买护手霜放工位',
+    due_at: '',
+    trigger_event: '',
+    note: '',
+    minutes: null,
+    due_in_minutes: null,
+    mode: '',
+    time: '',
+  });
+  assert.equal(added.action, 'add');
+  assert.match(added.item.id, /^wo_/);
+
+  const undone = await handlers.watchout_item({
+    action: 'undo_last',
+    id: '',
+    title: '',
+    note: '',
+  });
+  assert.equal(undone.action, 'undo_last');
+
+  const lesson = await handlers.watchout_lesson({
+    action: 'add',
+    id: '',
+    trigger: '淘宝下单前',
+    advice: '核对收货地址是不是家里还是公司',
+    app_packages: [],
+    opening_hint: '',
+    purpose: '',
+  });
+  assert.equal(lesson.action, 'add');
+  const lessons = await handlers.watchout_lesson({
+    action: 'list',
+    id: '',
+    trigger: '',
+    advice: '',
+    opening_hint: '',
+    purpose: '',
+  });
+  assert.equal(lessons.lessons.length, 1);
+});
+
+

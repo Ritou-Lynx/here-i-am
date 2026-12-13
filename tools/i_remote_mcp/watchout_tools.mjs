@@ -70,7 +70,7 @@ export const WATCHOUT_TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        date: {type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}' + WATCHOUT_END, description: 'YYYY-MM-DD（04:00 分天），默认今天。'},
+        date: {type: 'string', description: 'YYYY-MM-DD（04:00 分天），默认今天。'},
         include_completed: {type: 'boolean', description: '是否包含已完成/已跳过的事项，默认 true。'},
         include_weekly: {type: 'boolean', description: '是否附带过去 7 天（含目标日）指标统计，周日默认自动开启。'},
       },
@@ -86,25 +86,25 @@ export const WATCHOUT_TOOLS = Object.freeze([
       type: 'object',
       properties: {
         action: {type: 'string', enum: [...WATCHOUT_ITEM_ACTIONS], description: '操作类型。'},
-        id: {type: 'string', minLength: 1, maxLength: 64, description: '大纲项 id 或临时项 id（wo_ 开头）。'},
-        query: {type: 'string', minLength: 1, maxLength: 160, description: '不传 id 时按标题子串唯一匹配（支持 done/reopen/snooze/skip/delete）。'},
-        title: {type: 'string', minLength: 1, maxLength: 160, description: '临时事项标题，add 时必填，update 时可选。'},
+        id: {type: 'string', maxLength: 64, description: '大纲项 id 或临时项 id（wo_ 开头）。'},
+        query: {type: 'string', maxLength: 160, description: '不传 id 时按标题子串唯一匹配（支持 done/reopen/snooze/skip/delete）。'},
+        title: {type: 'string', maxLength: 160, description: '临时事项标题，add 时必填，update 时可选。'},
         kind: {type: 'string', enum: [...WATCHOUT_ITEM_KINDS], description: '临时项类型：followup（默认，待跟进）或 todo。'},
         tier: {type: 'string', enum: [...WATCHOUT_TIERS], description: '重要度档位：A / B（默认）/ C。'},
         minutes: {type: 'integer', minimum: 5, maximum: 1440, description: 'snooze 推迟分钟数（5..720，默认 20）或 set_mode 持续分钟数（5..1440）。'},
         due_in_minutes: {type: 'integer', minimum: 1, maximum: 1440, description: '多少分钟后到期（1..1440），与 due_at 二选一。'},
-        due_at: {type: ['string', 'null'], description: '到期 ISO 时间；update 传 null 可清除。'},
-        trigger_event: {type: ['string', 'null'], maxLength: 120, description: '触发事件描述（如“到公司”）；update 传 null 可清除。'},
-        note: {type: ['string', 'null'], maxLength: 300, description: '备注（≤300 字）。'},
+        due_at: {type: 'string', description: '到期 ISO 时间；update 传空字符串可清除。'},
+        trigger_event: {type: 'string', maxLength: 120, description: '触发事件描述（如“到公司”）；update 传空字符串可清除。'},
+        note: {type: 'string', maxLength: 300, description: '备注（≤300 字）。'},
         mode: {type: 'string', enum: [...WATCHOUT_MODES], description: 'set_mode 目标模式：normal / quiet / sleep。'},
-        time: {type: 'string', pattern: '^([01]\\d|2[0-3]):([0-5]\\d)' + WATCHOUT_END, description: 'wake 起床时间（HH:MM），不传默认当前本地时间。'},
-        metric: {type: 'string', minLength: 1, maxLength: 64, description: 'log_metric 指标键名（如 warmup_minutes、stretch_count）。'},
+        time: {type: 'string', description: 'wake 起床时间（HH:MM），不传默认当前本地时间。'},
+        metric: {type: 'string', maxLength: 64, description: 'log_metric 指标键名（如 warmup_minutes、stretch_count）。'},
         value: {type: 'number', description: 'log_metric 直接设定的今日指标值（与 delta 二选一）。'},
         delta: {type: 'number', description: 'log_metric 在今日当前值基础上累加的增量（如每次拉伸后传 1，与 value 二选一）。'},
-        stage_key: {type: 'string', minLength: 1, maxLength: 64, description: 'set_stage 进阶项目键名（如 strength、core）。'},
+        stage_key: {type: 'string', maxLength: 64, description: 'set_stage 进阶项目键名（如 strength、core）。'},
         stage_index: {type: 'integer', minimum: 0, maximum: 49, description: 'set_stage 0-based 目标阶段序号（与 direction 二选一）。'},
         direction: {type: 'string', enum: [...WATCHOUT_STAGE_DIRECTIONS], description: 'set_stage 升降方向：advance（前进一档）或 regress（退回上一档）。'},
-        date: {type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}' + WATCHOUT_END, description: '目标日记日（04:00 分天），默认今天。'},
+        date: {type: 'string', description: '目标日记日（04:00 分天），默认今天。'},
       },
       required: ['action'],
       additionalProperties: false,
@@ -119,17 +119,17 @@ export const WATCHOUT_TOOLS = Object.freeze([
       type: 'object',
       properties: {
         action: {type: 'string', enum: [...WATCHOUT_LESSON_ACTIONS], description: '操作类型，默认 list。'},
-        id: {type: 'string', minLength: 4, maxLength: 44, description: '教训 id（ls_ 开头），update/delete 时必填。'},
-        trigger: {type: 'string', minLength: 1, maxLength: 120, description: '触发情境（1..120 字），add 时必填。'},
-        advice: {type: 'string', minLength: 1, maxLength: 240, description: '提醒建议（1..240 字），add 时必填。'},
+        id: {type: 'string', maxLength: 44, description: '教训 id（ls_ 开头），update/delete 时必填。'},
+        trigger: {type: 'string', maxLength: 120, description: '触发情境（1..120 字），add 时必填。'},
+        advice: {type: 'string', maxLength: 240, description: '提醒建议（1..240 字），add 时必填。'},
         app_packages: {type: 'array', maxItems: 10, items: {type: 'string', maxLength: 128}, description: '可选绑定的 Android 应用包名列表（最多 10 个）。'},
         cooldown_minutes: {type: 'integer', minimum: 0, maximum: 10080, description: '冷却分钟数（0..10080，默认 720）。'},
         enabled: {type: 'boolean', description: '是否启用，默认 true。'},
         include_disabled: {type: 'boolean', description: 'list 时是否包含已禁用教训，默认 true。'},
         target_frontend: {type: 'string', enum: [...WATCHOUT_TARGET_FRONTENDS], description: 'set_call_brief 目标前端（默认 any）。'},
-        purpose: {type: 'string', minLength: 1, maxLength: 400, description: 'set_call_brief 通话目的（1..400 字）。'},
-        checklist_ids: {type: 'array', maxItems: 20, items: {type: 'string', minLength: 1, maxLength: 64}, description: 'set_call_brief 关联事项 id 列表。'},
-        opening_hint: {type: ['string', 'null'], maxLength: 240, description: 'set_call_brief 可选开场白提示。'},
+        purpose: {type: 'string', maxLength: 400, description: 'set_call_brief 通话目的（1..400 字）。'},
+        checklist_ids: {type: 'array', maxItems: 20, items: {type: 'string', maxLength: 64}, description: 'set_call_brief 关联事项 id 列表。'},
+        opening_hint: {type: 'string', maxLength: 240, description: 'set_call_brief 可选开场白提示。'},
         ttl_minutes: {type: 'integer', minimum: 1, maximum: 30, description: 'set_call_brief 有效分钟数（1..30，默认 5）。'},
       },
       additionalProperties: false,
@@ -1233,13 +1233,23 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
   const config = loadWatchoutConfig(stateDir);
   if (!config) return null;
   const root = config.watchout_dir;
+  const stripUnusedEmpty = (raw, schemaKeys, keepNullOrEmpty = []) => {
+    if (!woObject(raw) || Object.keys(raw).some(key => !schemaKeys.includes(key))) woFail('invalid_request');
+    const out = {};
+    for (const [key, val] of Object.entries(raw)) {
+      if ((val === null || val === '') && !keepNullOrEmpty.includes(key)) continue;
+      out[key] = val;
+    }
+    return out;
+  };
   const checkArgs = (value, allowed, required = []) => {
     if (!woObject(value) || Object.keys(value).some(key => !allowed.includes(key)) || required.some(key => value[key] === undefined)) {
       woFail('invalid_request');
     }
   };
 
-  function watchoutToday(input = {}, frontend = null) {
+  function watchoutToday(rawInput = {}, frontend = null) {
+    const input = stripUnusedEmpty(rawInput, ['date', 'include_completed', 'include_weekly']);
     checkArgs(input, ['date', 'include_completed', 'include_weekly']);
     const t = now();
     const today = watchoutDayOf(t);
@@ -1325,11 +1335,14 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     woFail('watchout_item_ambiguous');
   }
 
-  function watchoutItem(input = {}) {
-    checkArgs(input, [
+  function watchoutItem(rawInput = {}) {
+    const allItemKeys = [
       'action', 'id', 'query', 'title', 'kind', 'tier', 'minutes', 'due_in_minutes', 'due_at',
       'trigger_event', 'note', 'mode', 'time', 'metric', 'value', 'delta', 'stage_key', 'stage_index', 'direction', 'date',
-    ], ['action']);
+    ];
+    const keepForUpdate = rawInput?.action === 'update' ? ['action', 'due_at', 'trigger_event', 'note'] : ['action'];
+    const input = stripUnusedEmpty(rawInput, allItemKeys, keepForUpdate);
+    checkArgs(input, allItemKeys, ['action']);
     const action = input.action;
     if (!WATCHOUT_ITEM_ACTIONS.includes(action)) woFail('invalid_watchout_action');
     const t = now(), nowIso = woIsoLocal(t), today = watchoutDayOf(t);
@@ -1592,12 +1605,16 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
         if (!Number.isSafeInteger(input.due_in_minutes) || input.due_in_minutes < 1 || input.due_in_minutes > 1440) woFail('invalid_watchout_minutes');
         nextDueAt = woIsoLocal(t + input.due_in_minutes * 60000);
       } else if (input.due_at !== undefined) {
-        if (input.due_at === null) nextDueAt = null;
+        if (input.due_at === null || input.due_at === '') nextDueAt = null;
         else if (!woValidIso(input.due_at)) woFail('invalid_watchout_due_at');
         else nextDueAt = input.due_at;
       }
-      const nextTrigger = input.trigger_event !== undefined ? woOptionalText(input.trigger_event, 120, 'invalid_watchout_trigger_event') : item.trigger_event;
-      const nextNote = input.note !== undefined ? woOptionalText(input.note, 300, 'invalid_watchout_note') : item.note;
+      const nextTrigger = input.trigger_event !== undefined
+        ? (input.trigger_event === '' ? null : woOptionalText(input.trigger_event, 120, 'invalid_watchout_trigger_event'))
+        : item.trigger_event;
+      const nextNote = input.note !== undefined
+        ? (input.note === '' ? null : woOptionalText(input.note, 300, 'invalid_watchout_note'))
+        : item.note;
       woPushDayHistory(day, `update:${item.id}:${item.title}`, nowIso);
       item.title = nextTitle;
       item.kind = nextKind;
@@ -1625,9 +1642,15 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     return {action: 'delete', date, removed, recorded: true};
   }
 
-  function watchoutLesson(input = {}) {
-    const action = input?.action ?? 'list';
-    if (!woObject(input) || !WATCHOUT_LESSON_ACTIONS.includes(action)) woFail(!woObject(input) ? 'invalid_request' : 'invalid_watchout_lesson_action');
+  function watchoutLesson(rawInput = {}) {
+    if (!woObject(rawInput)) woFail('invalid_request');
+    const allLessonKeys = [
+      'action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled',
+      'include_disabled', 'target_frontend', 'purpose', 'checklist_ids', 'opening_hint', 'ttl_minutes',
+    ];
+    const input = stripUnusedEmpty(rawInput, allLessonKeys);
+    const action = input.action ?? 'list';
+    if (!WATCHOUT_LESSON_ACTIONS.includes(action)) woFail('invalid_watchout_lesson_action');
     const t = now(), nowIso = woIsoLocal(t);
 
     if (action === 'set_call_brief') {

@@ -22,7 +22,9 @@ bool _containsScopeRejectionHint(String text) {
   final lower = text.toLowerCase();
   return lower.contains('insufficient_scope') ||
       lower.contains('403') ||
-      lower.contains('scope');
+      lower.contains('scope') ||
+      text.contains('写回需要重新授权') ||
+      text.contains('重新授权');
 }
 
 bool _isInsufficientScopeError(Object error) {
