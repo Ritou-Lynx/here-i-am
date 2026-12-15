@@ -267,44 +267,91 @@ class WatchoutEngine {
     }
 
     // 5a. Contextual lessons: foreground package whitelist trigger.
-    if (working.packageTriggerEnabled && snapshot != null) {
-      for (final lesson in snapshot.activeLessons) {
-        if (proactiveUsed >= caps.dailyProactive) break;
-        if (lesson.appPackages.isEmpty) continue;
-        if (!lesson.appliesOnDiaryDate(
-          diaryDate,
-          snapshotIsToday: snapshotMatchesDay,
-        )) {
-          continue;
+    if (working.packageTriggerEnabled &&
+        snapshot != null &&
+        recentPackageHits.isNotEmpty) {
+      final packageNewestHitMs = <String, int>{};
+      for (final hit in recentPackageHits) {
+        final prev = packageNewestHitMs[hit.packageName];
+        if (prev == null || hit.resumedAtMs > prev) {
+          packageNewestHitMs[hit.packageName] = hit.resumedAtMs;
         }
-        final matchingHits = recentPackageHits
-            .where((hit) => lesson.appPackages.contains(hit.packageName))
-            .toList();
-        if (matchingHits.isEmpty) continue;
+      }
 
-        final lastTriggered = lessonTs[lesson.id];
-        final cooldownMs = lesson.cooldownMinutes * 60 * 1000;
-        final newestHitMs = matchingHits
-            .map((h) => h.resumedAtMs)
-            .reduce((a, b) => a > b ? a : b);
-        final cooldownOk = lastTriggered == null ||
-            (cooldownMs > 0
-                ? nowMs - lastTriggered >= cooldownMs
-                : newestHitMs > lastTriggered);
-        if (!cooldownOk) continue;
+      final triggeredLessonIds = <String>{};
+      for (final entry in packageNewestHitMs.entries) {
+        if (proactiveUsed >= caps.dailyProactive) break;
+        final packageName = entry.key;
+        final newestHitMs = entry.value;
+        final matched = <WatchoutLessonSnapshot>[];
 
-        requests.add(
-          WatchoutNudgeRequest(
-            id: '$diaryDate:lesson_pkg:${lesson.id}:$nowMs',
-            title: lesson.trigger,
-            spokenText: lesson.advice,
-            tier: WatchoutTier.c,
-            itemId: null,
-            escalateToCall: false,
-            allowQuickActions: false,
-          ),
-        );
-        lessonTs[lesson.id] = nowMs;
+        for (final lesson in snapshot.activeLessons) {
+          if (!lesson.enabled) continue;
+          if (triggeredLessonIds.contains(lesson.id)) continue;
+          if (lesson.appPackages.isEmpty) continue;
+          if (!lesson.appliesOnDiaryDate(
+            diaryDate,
+            snapshotIsToday: snapshotMatchesDay,
+          )) {
+            continue;
+          }
+          if (!lesson.appPackages.contains(packageName)) continue;
+
+          final lastTriggered = lessonTs[lesson.id];
+          final cooldownMs = lesson.cooldownMinutes * 60 * 1000;
+          final cooldownOk = lastTriggered == null ||
+              (cooldownMs > 0
+                  ? nowMs - lastTriggered >= cooldownMs
+                  : newestHitMs > lastTriggered);
+          if (!cooldownOk) continue;
+
+          matched.add(lesson);
+        }
+
+        if (matched.isEmpty) continue;
+
+        for (final lesson in matched) {
+          lessonTs[lesson.id] = nowMs;
+          triggeredLessonIds.add(lesson.id);
+        }
+
+        if (matched.length == 1) {
+          final lesson = matched.single;
+          requests.add(
+            WatchoutNudgeRequest(
+              id: '$diaryDate:lesson_pkg:${lesson.id}:$nowMs',
+              title: lesson.trigger,
+              spokenText: lesson.advice,
+              tier: WatchoutTier.c,
+              itemId: null,
+              escalateToCall: false,
+              allowQuickActions: false,
+            ),
+          );
+        } else {
+          final preview = matched.take(3).map((l) {
+            final prefix = switch (l.category) {
+              'food_blacklist' => '【避雷】',
+              'food_whitelist' => '【复购】',
+              _ => '',
+            };
+            return '$prefix${l.trigger}：${l.advice}';
+          }).join('；');
+          final body = matched.length > 3
+              ? '$preview 等${matched.length}条'
+              : preview;
+          requests.add(
+            WatchoutNudgeRequest(
+              id: '$diaryDate:lesson_pkg_batch:${matched.first.id}:$nowMs',
+              title: '随身提醒（${matched.length}条）',
+              spokenText: body,
+              tier: WatchoutTier.c,
+              itemId: null,
+              escalateToCall: false,
+              allowQuickActions: false,
+            ),
+          );
+        }
         proactiveUsed += 1;
       }
     }

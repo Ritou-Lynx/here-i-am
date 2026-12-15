@@ -18,6 +18,7 @@ const WATCHOUT_LIMITS = Object.freeze({
   lessonsBytes: 512 * 1024,
   stateBytes: 256 * 1024,
   callBriefBytes: 64 * 1024,
+  workoutBytes: 128 * 1024,
   planBytes: 128 * 1024,
   planChars: 16000,
   outlineItems: 200,
@@ -30,6 +31,8 @@ const WATCHOUT_LIMITS = Object.freeze({
   dayHistory: 30,
   lessonsHistory: 20,
   stateHistory: 20,
+  workoutHistory: 15,
+  workoutSteps: 20,
   appPackages: 10,
   checklistIds: 20,
   contextChars: 360,
@@ -41,8 +44,44 @@ export const WATCHOUT_ABSENCE_CHECKS = Object.freeze(['food_lunch', 'food_dinner
 export const WATCHOUT_MODES = Object.freeze(['normal', 'quiet', 'sleep']);
 export const WATCHOUT_ITEM_KINDS = Object.freeze(['followup', 'todo']);
 export const WATCHOUT_TARGET_FRONTENDS = Object.freeze(['sesame', 'chatgpt_web', 'claude_web', 'antigravity', 'here_i_am_app', 'any']);
-export const WATCHOUT_ITEM_ACTIONS = Object.freeze(['done', 'reopen', 'snooze', 'skip', 'add', 'update', 'delete', 'undo_last', 'set_mode', 'wake', 'log_metric', 'set_stage']);
+export const WATCHOUT_ITEM_ACTIONS = Object.freeze([
+  'done', 'reopen', 'snooze', 'skip', 'add', 'update', 'delete', 'undo_last',
+  'set_mode', 'wake', 'log_metric', 'set_stage',
+  'workout_start', 'workout_advance', 'workout_adjust', 'workout_undo', 'workout_end',
+]);
 export const WATCHOUT_LESSON_ACTIONS = Object.freeze(['list', 'add', 'update', 'delete', 'undo_last', 'set_call_brief', 'clear_call_brief']);
+export const WATCHOUT_LESSON_CATEGORIES = Object.freeze(['reminder', 'food_blacklist', 'food_whitelist', 'experience']);
+export const WATCHOUT_APP_PACKAGE_ALIASES = Object.freeze({
+  '淘宝': Object.freeze(['com.taobao.taobao', 'com.tmall.wireless']),
+  '天猫': Object.freeze(['com.taobao.taobao', 'com.tmall.wireless']),
+  '网购': Object.freeze(['com.taobao.taobao', 'com.tmall.wireless']),
+  '美团': Object.freeze(['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew']),
+  '美团外卖': Object.freeze(['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew']),
+  '饿了么': Object.freeze(['me.ele']),
+  '淘宝闪购': Object.freeze(['me.ele']),
+  '外卖': Object.freeze(['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew', 'me.ele']),
+  '大众点评': Object.freeze(['com.dianping.v1']),
+  '点评': Object.freeze(['com.dianping.v1']),
+  '京东': Object.freeze(['com.jingdong.app.mall']),
+  '拼多多': Object.freeze(['com.xunmeng.pinduoduo']),
+  '盒马': Object.freeze(['com.wudaokou.hippo']),
+  '叮咚': Object.freeze(['com.yaya.zone']),
+  '叮咚买菜': Object.freeze(['com.yaya.zone']),
+  '山姆': Object.freeze(['cn.samsclub.app']),
+  '闲鱼': Object.freeze(['com.taobao.idlefish']),
+  '支付宝': Object.freeze(['com.eg.android.AlipayGphone']),
+  '微信': Object.freeze(['com.tencent.mm']),
+  '飞书': Object.freeze(['com.ss.android.lark']),
+  '钉钉': Object.freeze(['com.alibaba.android.rimet']),
+  '小红书': Object.freeze(['com.xingin.xhs']),
+  '滴滴': Object.freeze(['com.sdu.didi.psnger']),
+  '12306': Object.freeze(['com.MobileTicket']),
+  '携程': Object.freeze(['ctrip.android.view']),
+});
+const WATCHOUT_TAKEAWAY_PACKAGES = Object.freeze(['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew', 'me.ele']);
+const WATCHOUT_ALIAS_KEYS_BY_LEN = Object.freeze(Object.keys(WATCHOUT_APP_PACKAGE_ALIASES).sort((a, b) => b.length - a.length));
+const WATCHOUT_WORKOUT_STATUSES = Object.freeze(['active', 'completed', 'ended']);
+const WATCHOUT_WORKOUT_STEP_STATUSES = Object.freeze(['pending', 'active', 'done', 'skipped']);
 export const WATCHOUT_WEEKDAYS = Object.freeze(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']);
 export const WATCHOUT_STAGE_DIRECTIONS = Object.freeze(['advance', 'regress']);
 
@@ -67,10 +106,11 @@ const WATCHOUT_DEFAULT_ANCHOR_SPECS = Object.freeze({
 export const WATCHOUT_COACH_GUIDE = Object.freeze({
   mode: 'full_duplex_voice_coach',
   rules: Object.freeze([
+    '先落盘今日训练单防遗忘：读完 plan_markdown 并与用户确认今日微调方案（如换退阶或改重点）后，正式带第 1 组前必须先调用 watchout_item(action="workout_start", title, workout_steps, focus_note, outline_item_id?) 将整套动作单持久化；每完成一组或跳过当前动作立即调 workout_advance，中途改动作/组数/备注调 workout_adjust，误操作调 workout_undo。',
     '一步一报，绝不背菜单：每次只带 1 个动作（分左右侧的动作先带单侧），用两三句自然口语说清动作名、次数或秒数、1 个核心发力点与 1 个禁忌注意，严禁一口气念完整套清单。',
-    '计数动作停下等反馈：按次数的动作说完要领立即停下等待用户做完说“好了/下一个”；若用户中途问动作细节、反馈酸痛（>3/10）或觉得难，立刻按 plan_markdown 解答或换为小幅度/等长退阶动作，绝不硬推。',
-    '读秒动作同轮慢速陪数：按秒数的拉伸/支撑/呼吸动作（如 5 秒停顿、20-30 秒拉伸或支撑、4 秒吸 6 秒呼呼吸），不要说完“开始”就沉默结束当前回复（语音安静时无后台秒表自动唤醒），而是在同一轮回复里用很慢、平稳的语速前半程轻声提示姿态要点，后半程慢速倒数至结束，再停下等用户确认换边或下一组。',
-    '练完自动打卡与记指标：整套模块完成后，主动调 watchout_item(action="done") 为对应大纲节点打卡；若大纲含训练计数指标则调 watchout_item(action="log_metric", delta=1)，并顺口询问刚才痛感评分（晨间顺带问晨僵分钟数）一并记录。',
+    '计数动作停下等反馈：按次数的动作说完要领立即停下等待用户做完说“好了/下一个”；若用户中途问动作细节、反馈酸痛（>3/10）或觉得难，立刻按 plan_markdown 解答或换为小幅度/等长退阶动作并用 workout_adjust 更新训练单，绝不硬推。',
+    '读秒动作优先计时、无表慢数：按秒数的拉伸/支撑/呼吸动作（如 5 秒停顿、20-30 秒拉伸或支撑、4 秒吸 6 秒呼呼吸），若当前前端有可用计时工具（如 call_timer）则优先调用计时工具并报好要领；若无可用计时工具，不要说完“开始”就沉默结束当前回复，而是在同一轮回复里用很慢、平稳的语速前半程轻声提示姿态要点，后半程慢速倒数至结束，再停下等用户确认换边或下一组。',
+    '练完自动打卡与记指标：整套模块通过 workout_advance 全部完成（或 workout_end(completed=true)）时，若已传 outline_item_id 会自动为对应大纲节点打卡（未绑定时补调 watchout_item(action="done")）；若大纲含训练计数指标则调 watchout_item(action="log_metric", delta=1)，并顺口询问刚才痛感评分（晨间顺带问晨僵分钟数）一并记录。',
   ]),
 });
 
@@ -94,14 +134,14 @@ export const WATCHOUT_TOOLS = Object.freeze([
   {
     name: 'watchout_item',
     requiredScope: 'i.write',
-    description: '操作今日注意事项、起床锚点、每日追踪指标、训练进阶档位、临时待跟进与打扰模式：done（打卡完成）、reopen（重开）、snooze（推迟 5..720 分钟，默认 20）、skip（今日跳过/放弃）、wake（记录今日起床时间并立即重算 W/N 动态锚点）、log_metric（记录或按 delta 累加今日指标数值）、set_stage（按达标手动升降进阶项目档位）、add（新增临时跟进或随口待办，如“扫车出门→锁车”）、update/delete（修改或删除临时项）、set_mode（切换 normal/quiet/sleep 模式，可设持续分钟数）、undo_last（一键撤回上一条状态变更）。done/reopen/snooze/skip 可传 id，也可传 query 按标题子串唯一匹配。',
+    description: '操作今日注意事项、起床锚点、每日追踪指标、训练进阶档位、动态语音训练单、临时待跟进与打扰模式：done（打卡完成）、reopen（重开）、snooze（推迟 5..720 分钟，默认 20）、skip（今日跳过/放弃）、wake（记录今日起床时间并立即重算 W/N 动态锚点）、log_metric（记录或按 delta 累加今日指标数值）、set_stage（按达标手动升降进阶项目档位）、workout_start（确认并持久化今日训练动作单）、workout_advance（推进一组或 skip_step 跳过当前动作，全部练完自动打卡关联大纲项）、workout_adjust（中途改 focus_note、replace_step 替换动作或 append_step 追加动作）、workout_undo（撤回上一步训练变更）、workout_end（手动结束训练，completed=true 时自动打卡关联大纲项）、add（新增临时跟进或随口待办）、update/delete（修改或删除临时项）、set_mode（切换 normal/quiet/sleep 模式）、undo_last（撤回上一条日历/档位变更）。done/reopen/snooze/skip 可传 id 或 query 按标题子串唯一匹配。',
     inputSchema: {
       type: 'object',
       properties: {
         action: {type: 'string', enum: [...WATCHOUT_ITEM_ACTIONS], description: '操作类型。'},
         id: {type: 'string', maxLength: 64, description: '大纲项 id 或临时项 id（wo_ 开头）。'},
         query: {type: 'string', maxLength: 160, description: '不传 id 时按标题子串唯一匹配（支持 done/reopen/snooze/skip/delete）。'},
-        title: {type: 'string', maxLength: 160, description: '临时事项标题，add 时必填，update 时可选。'},
+        title: {type: 'string', maxLength: 160, description: '临时事项标题（add 时必填，update 时可选）或 workout_start 训练名称。'},
         kind: {type: 'string', enum: [...WATCHOUT_ITEM_KINDS], description: '临时项类型：followup（默认，待跟进）或 todo。'},
         tier: {type: 'string', enum: [...WATCHOUT_TIERS], description: '重要度档位：A / B（默认）/ C。'},
         minutes: {type: 'integer', minimum: 5, maximum: 1440, description: 'snooze 推迟分钟数（5..720，默认 20）或 set_mode 持续分钟数（5..1440）。'},
@@ -117,6 +157,54 @@ export const WATCHOUT_TOOLS = Object.freeze([
         stage_key: {type: 'string', maxLength: 64, description: 'set_stage 进阶项目键名（如 strength、core）。'},
         stage_index: {type: 'integer', minimum: 0, maximum: 49, description: 'set_stage 0-based 目标阶段序号（与 direction 二选一）。'},
         direction: {type: 'string', enum: [...WATCHOUT_STAGE_DIRECTIONS], description: 'set_stage 升降方向：advance（前进一档）或 regress（退回上一档）。'},
+        focus_note: {type: 'string', maxLength: 240, description: 'workout_start/workout_adjust 今日身体状态与侧重备注（如“今天腰比较僵，重点控腰放松”）。'},
+        outline_item_id: {type: 'string', maxLength: 64, description: 'workout_start 可选关联的一日大纲节点 id（整套练完时自动将该大纲项打卡 done）。'},
+        workout_steps: {
+          type: 'array',
+          maxItems: 20,
+          description: 'workout_start 确认后的当次训练动作列表（1..20 项）。',
+          items: {
+            type: 'object',
+            properties: {
+              title: {type: 'string', maxLength: 120},
+              sets: {type: 'integer', minimum: 1, maximum: 10},
+              reps: {type: 'string', maxLength: 40},
+              duration_seconds: {type: 'integer', minimum: 5, maximum: 1800},
+              cue: {type: 'string', maxLength: 200},
+            },
+            required: ['title'],
+            additionalProperties: false,
+          },
+        },
+        step_index: {type: 'integer', minimum: 0, maximum: 19, description: 'workout_adjust 目标动作序号（0-based，默认当前动作）。'},
+        replace_step: {
+          type: 'object',
+          description: 'workout_adjust 原地替换目标动作（如换为退阶动作或改组数/秒数）。',
+          properties: {
+            title: {type: 'string', maxLength: 120},
+            sets: {type: 'integer', minimum: 1, maximum: 10},
+            reps: {type: 'string', maxLength: 40},
+            duration_seconds: {type: 'integer', minimum: 5, maximum: 1800},
+            cue: {type: 'string', maxLength: 200},
+          },
+          required: ['title'],
+          additionalProperties: false,
+        },
+        append_step: {
+          type: 'object',
+          description: 'workout_adjust 在训练单末尾追加一个动作。',
+          properties: {
+            title: {type: 'string', maxLength: 120},
+            sets: {type: 'integer', minimum: 1, maximum: 10},
+            reps: {type: 'string', maxLength: 40},
+            duration_seconds: {type: 'integer', minimum: 5, maximum: 1800},
+            cue: {type: 'string', maxLength: 200},
+          },
+          required: ['title'],
+          additionalProperties: false,
+        },
+        skip_step: {type: 'boolean', description: 'workout_advance 为 true 时跳过当前动作剩余组数直接进入下一动作。'},
+        completed: {type: 'boolean', description: 'workout_end 是否按已完成收尾（true 时若绑定了 outline_item_id 会自动打卡大纲节点）。'},
         date: {type: 'string', description: '目标日记日（04:00 分天），默认今天。'},
       },
       required: ['action'],
@@ -127,7 +215,7 @@ export const WATCHOUT_TOOLS = Object.freeze([
   {
     name: 'watchout_lesson',
     requiredScope: 'i.write',
-    description: '管理情境教训（如“逛淘宝/下单→核对现住址”，支持绑定可选 Android 包名白名单与冷却分钟数，也支持设可选 time + days 作为每日/按星期的 C 档轻量周期提醒如打卡、签到领积分，支持 list/add/update/delete/undo_last）以及设置或清除带 target_frontend 与 TTL 的一次性通话目的简报（set_call_brief / clear_call_brief）。',
+    description: '管理情境教训与经验规则（支持 category 分类：reminder 常规提醒默认 / food_blacklist 忌口避坑 / food_whitelist 推荐安全食物 / experience 个人经验教训；支持传 app_names 中文应用名如“淘宝/美团/饿了么/外卖/大众点评/京东/小红书”自动映射 Android 包名，未传包名且无定时 time 时也会从 trigger 自动识别关键词绑定包名，其中忌口/白名单默认绑定主流外卖 App，显式传 app_packages: [] 可保持空；也支持设可选 time + days 作为每日/按星期的 C 档轻量周期提醒，支持 list/add/update/delete/undo_last）以及设置或清除带 target_frontend 与 TTL 的一次性通话目的简报（set_call_brief / clear_call_brief）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -135,7 +223,9 @@ export const WATCHOUT_TOOLS = Object.freeze([
         id: {type: 'string', maxLength: 44, description: '教训 id（ls_ 开头），update/delete 时必填。'},
         trigger: {type: 'string', maxLength: 120, description: '触发情境（1..120 字），add 时必填。'},
         advice: {type: 'string', maxLength: 240, description: '提醒建议（1..240 字），add 时必填。'},
-        app_packages: {type: 'array', maxItems: 10, items: {type: 'string', maxLength: 128}, description: '可选绑定的 Android 应用包名列表（最多 10 个）。'},
+        category: {type: 'string', enum: [...WATCHOUT_LESSON_CATEGORIES], default: 'reminder', description: '教训分类：reminder（常规提醒，默认）、food_blacklist（忌口避坑）、food_whitelist（安全白名单）、experience（个人经验教训）。'},
+        app_packages: {type: 'array', maxItems: 10, items: {type: 'string', maxLength: 128}, description: '可选绑定的 Android 应用包名列表（最多 10 个）；显式传 [] 可保留空。'},
+        app_names: {type: 'array', maxItems: 10, items: {type: 'string', maxLength: 40}, description: '可选中文应用名/关键词列表（如 ["淘宝", "美团"] 或包名），自动解析并去重合并为 Android 包名。'},
         cooldown_minutes: {type: 'integer', minimum: 0, maximum: 10080, description: '冷却分钟数（0..10080，默认 720）。'},
         enabled: {type: 'boolean', description: '是否启用，默认 true。'},
         time: {type: 'string', maxLength: 32, description: '可选轻量定时触发时间（如 "09:20" 或相对起床锚点 "W+20m"）；update 传空字符串可清除。'},
@@ -1186,6 +1276,7 @@ function woLoadLessons(root) {
       id: ls.id,
       trigger: ls.trigger,
       advice: ls.advice,
+      category: WATCHOUT_LESSON_CATEGORIES.includes(ls.category) ? ls.category : 'reminder',
       app_packages: Array.isArray(ls.app_packages) ? ls.app_packages.filter(p => typeof p === 'string' && WATCHOUT_PKG_RE.test(p)).slice(0, WATCHOUT_LIMITS.appPackages) : [],
       cooldown_minutes: Number.isSafeInteger(ls.cooldown_minutes) && ls.cooldown_minutes >= 0 && ls.cooldown_minutes <= 10080 ? ls.cooldown_minutes : 720,
       enabled: typeof ls.enabled === 'boolean' ? ls.enabled : true,
@@ -1259,6 +1350,65 @@ function woValidatePackages(value) {
   return out;
 }
 
+function woMatchAliasPackages(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const lower = text.toLowerCase();
+  const used = new Array(lower.length).fill(false);
+  const out = [];
+  for (const key of WATCHOUT_ALIAS_KEYS_BY_LEN) {
+    const keyLower = key.toLowerCase();
+    let pos = 0;
+    while (pos <= lower.length - keyLower.length) {
+      const idx = lower.indexOf(keyLower, pos);
+      if (idx < 0) break;
+      let overlaps = false;
+      for (let i = idx; i < idx + keyLower.length; i++) {
+        if (used[i]) { overlaps = true; break; }
+      }
+      if (!overlaps) {
+        for (let i = idx; i < idx + keyLower.length; i++) used[i] = true;
+        for (const pkg of WATCHOUT_APP_PACKAGE_ALIASES[key]) {
+          if (!out.includes(pkg)) out.push(pkg);
+        }
+      }
+      pos = idx + keyLower.length;
+    }
+  }
+  return out;
+}
+
+function woResolveAppNames(rawNames) {
+  if (!Array.isArray(rawNames) || rawNames.length > WATCHOUT_LIMITS.appPackages) woFail('invalid_watchout_app_names');
+  const out = [];
+  for (const raw of rawNames) {
+    if (typeof raw !== 'string' || raw.includes('\0')) woFail('invalid_watchout_app_name');
+    const trimmed = raw.trim();
+    if (!trimmed || [...trimmed].length > 40) woFail('invalid_watchout_app_name');
+    if (WATCHOUT_PKG_RE.test(trimmed)) {
+      if (!out.includes(trimmed)) out.push(trimmed);
+      continue;
+    }
+    for (const pkg of woMatchAliasPackages(trimmed)) {
+      if (!out.includes(pkg)) out.push(pkg);
+    }
+  }
+  return out.slice(0, WATCHOUT_LIMITS.appPackages);
+}
+
+function woMergePackages(...lists) {
+  const out = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const pkg of list) {
+      if (!out.includes(pkg)) {
+        out.push(pkg);
+        if (out.length >= WATCHOUT_LIMITS.appPackages) return out;
+      }
+    }
+  }
+  return out;
+}
+
 function woParseLessonTime(rawTime) {
   if (rawTime === undefined || rawTime === null || rawTime === '') return null;
   if (typeof rawTime !== 'string' || rawTime.length > 32 || rawTime.includes('\0')) {
@@ -1304,6 +1454,7 @@ function woProjectActiveLessons(lessonsDoc, anchors, weekday) {
       id: ls.id,
       trigger: ls.trigger,
       advice: ls.advice,
+      category: WATCHOUT_LESSON_CATEGORIES.includes(ls.category) ? ls.category : 'reminder',
       app_packages: [...ls.app_packages],
       cooldown_minutes: ls.cooldown_minutes,
       time: ls.time ?? null,
@@ -1311,6 +1462,208 @@ function woProjectActiveLessons(lessonsDoc, anchors, weekday) {
       days: ls.days ? [...ls.days] : null,
       applies_today: woMatchesWeekday(ls.days, weekday),
     }));
+}
+
+function woNormalizeWorkoutStepInput(rawStep) {
+  if (!woObject(rawStep)) woFail('invalid_watchout_workout_step');
+  const allowed = ['title', 'sets', 'reps', 'duration_seconds', 'cue'];
+  if (Object.keys(rawStep).some(key => !allowed.includes(key))) woFail('invalid_watchout_workout_step');
+  const title = woCleanText(rawStep.title, 1, 120, 'invalid_watchout_workout_step');
+  let sets = 1;
+  if (rawStep.sets !== undefined && rawStep.sets !== null) {
+    if (!Number.isSafeInteger(rawStep.sets) || rawStep.sets < 1 || rawStep.sets > 10) woFail('invalid_watchout_workout_step');
+    sets = rawStep.sets;
+  }
+  const reps = woOptionalText(rawStep.reps, 40, 'invalid_watchout_workout_step') ?? null;
+  let durationSeconds = null;
+  if (rawStep.duration_seconds !== undefined && rawStep.duration_seconds !== null) {
+    if (!Number.isSafeInteger(rawStep.duration_seconds) || rawStep.duration_seconds < 5 || rawStep.duration_seconds > 1800) {
+      woFail('invalid_watchout_workout_step');
+    }
+    durationSeconds = rawStep.duration_seconds;
+  }
+  const cue = woOptionalText(rawStep.cue, 200, 'invalid_watchout_workout_step') ?? null;
+  return {title, sets, reps, duration_seconds: durationSeconds, cue};
+}
+
+function woLoadWorkout(root) {
+  const raw = woReadJson(root, ['workout_session.json'], WATCHOUT_LIMITS.workoutBytes, 'watchout-workout-v1');
+  if (!raw) return null;
+  if (typeof raw.session_id !== 'string' || !WATCHOUT_ID_RE.test(raw.session_id)
+    || !watchoutValidDate(raw.date)
+    || !WATCHOUT_WORKOUT_STATUSES.includes(raw.status)
+    || typeof raw.title !== 'string' || !raw.title.trim()
+    || !Array.isArray(raw.steps) || raw.steps.length === 0 || raw.steps.length > WATCHOUT_LIMITS.workoutSteps) {
+    woFail('watchout_file_invalid');
+  }
+  const steps = raw.steps.map((st, idx) => {
+    if (!woObject(st) || typeof st.title !== 'string' || !st.title.trim()
+      || !Number.isSafeInteger(st.sets) || st.sets < 1 || st.sets > 10
+      || !WATCHOUT_WORKOUT_STEP_STATUSES.includes(st.status)) {
+      woFail('watchout_file_invalid');
+    }
+    const completedSets = Number.isSafeInteger(st.completed_sets) && st.completed_sets >= 0 && st.completed_sets <= st.sets
+      ? st.completed_sets
+      : 0;
+    return {
+      index: idx,
+      title: st.title,
+      sets: st.sets,
+      reps: typeof st.reps === 'string' && st.reps ? st.reps : null,
+      duration_seconds: Number.isSafeInteger(st.duration_seconds) && st.duration_seconds >= 5 && st.duration_seconds <= 1800
+        ? st.duration_seconds
+        : null,
+      cue: typeof st.cue === 'string' && st.cue ? st.cue : null,
+      completed_sets: completedSets,
+      status: st.status,
+      note: typeof st.note === 'string' && st.note ? st.note : null,
+    };
+  });
+  const activeStepIdx = Number.isSafeInteger(raw.current_step_index)
+    && raw.current_step_index >= 0 && raw.current_step_index < steps.length
+    ? raw.current_step_index
+    : null;
+  const activeStep = activeStepIdx !== null ? steps[activeStepIdx] : null;
+  const currentSet = raw.status === 'active' && activeStep
+    ? (Number.isSafeInteger(raw.current_set) && raw.current_set >= 1 && raw.current_set <= activeStep.sets
+      ? raw.current_set
+      : Math.min(activeStep.sets, activeStep.completed_sets + 1))
+    : null;
+  const history = Array.isArray(raw.history)
+    ? raw.history.filter(h => woObject(h) && WATCHOUT_WORKOUT_STATUSES.includes(h.status) && Array.isArray(h.steps))
+      .slice(-WATCHOUT_LIMITS.workoutHistory)
+    : [];
+  return {
+    format: 'watchout-workout-v1',
+    session_id: raw.session_id,
+    date: raw.date,
+    status: raw.status,
+    title: raw.title,
+    focus_note: typeof raw.focus_note === 'string' && raw.focus_note ? raw.focus_note : null,
+    outline_item_id: typeof raw.outline_item_id === 'string' && WATCHOUT_ID_RE.test(raw.outline_item_id) ? raw.outline_item_id : null,
+    steps,
+    current_step_index: raw.status === 'active' ? activeStepIdx : null,
+    current_set: currentSet,
+    started_at: typeof raw.started_at === 'string' ? raw.started_at : null,
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    ended_at: typeof raw.ended_at === 'string' ? raw.ended_at : null,
+    history,
+  };
+}
+
+function woSaveWorkout(root, workout) {
+  const doc = {
+    format: 'watchout-workout-v1',
+    session_id: workout.session_id,
+    date: workout.date,
+    status: workout.status,
+    title: workout.title,
+    focus_note: workout.focus_note ?? null,
+    outline_item_id: workout.outline_item_id ?? null,
+    steps: workout.steps.map((st, idx) => ({...st, index: idx})),
+    current_step_index: workout.current_step_index ?? null,
+    current_set: workout.current_set ?? null,
+    started_at: workout.started_at ?? null,
+    updated_at: workout.updated_at ?? null,
+    ended_at: workout.ended_at ?? null,
+    history: workout.history.slice(-WATCHOUT_LIMITS.workoutHistory),
+  };
+  woWriteAtomic(root, ['workout_session.json'], JSON.stringify(doc, null, 2) + '\n');
+}
+
+function woPushWorkoutHistory(workout, summary, nowIso) {
+  workout.history.push({
+    status: workout.status,
+    focus_note: workout.focus_note ?? null,
+    steps: woClone(workout.steps),
+    current_step_index: workout.current_step_index,
+    current_set: workout.current_set,
+    ended_at: workout.ended_at ?? null,
+    summary,
+    at: nowIso,
+  });
+  if (workout.history.length > WATCHOUT_LIMITS.workoutHistory) {
+    workout.history.splice(0, workout.history.length - WATCHOUT_LIMITS.workoutHistory);
+  }
+}
+
+function woFormatStepSpec(step) {
+  if (step.duration_seconds && step.reps) return `（${step.reps} / ${step.duration_seconds}秒）`;
+  if (step.duration_seconds) return `（${step.duration_seconds}秒）`;
+  if (step.reps) return `（${step.reps}）`;
+  return '';
+}
+
+function woProjectWorkout(workout) {
+  const totalSteps = workout.steps.length;
+  const completedSteps = workout.steps.filter(s => s.status === 'done').length;
+  const currentStep = workout.status === 'active' && workout.current_step_index !== null && workout.steps[workout.current_step_index]
+    ? {...workout.steps[workout.current_step_index]}
+    : null;
+  const nextStepObj = currentStep
+    ? (workout.steps.find((s, i) => i > workout.current_step_index && s.status === 'pending')
+      ?? workout.steps.find(s => s.index !== workout.current_step_index && s.status === 'pending')
+      ?? null)
+    : null;
+  const nextStep = nextStepObj ? {...nextStepObj} : null;
+
+  let progressSummary;
+  let nextPrompt;
+  if (workout.status === 'active' && currentStep) {
+    progressSummary = `第 ${currentStep.index + 1}/${totalSteps} 项「${currentStep.title}」第 ${workout.current_set}/${currentStep.sets} 组${woFormatStepSpec(currentStep)}`;
+    const timingHint = currentStep.duration_seconds
+      ? `（需计时 ${currentStep.duration_seconds} 秒，优先调用 call_timer）`
+      : (currentStep.reps ? `（目标 ${currentStep.reps}）` : '');
+    const cuePart = currentStep.cue ? `，要领：${currentStep.cue}` : '，完成后调用 workout_advance';
+    const nextPart = nextStep ? `；下一项：${nextStep.title}` : '；此为最后一项';
+    nextPrompt = `当前第 ${workout.current_set}/${currentStep.sets} 组${timingHint}${cuePart}${nextPart}`;
+  } else if (workout.status === 'completed') {
+    const allFinished = workout.steps.every(s => s.status === 'done' || s.status === 'skipped');
+    progressSummary = allFinished ? `已完成全部 ${totalSteps} 项` : `已完成训练（${completedSteps}/${totalSteps} 项）`;
+    nextPrompt = '整套训练已完成，可顺口询问痛感评分并用 log_metric 记录';
+  } else {
+    progressSummary = `已提前结束（完成 ${completedSteps}/${totalSteps} 项）`;
+    nextPrompt = '本次训练已结束，如有需要可记录今日身体状态或指标';
+  }
+
+  return {
+    session_id: workout.session_id,
+    date: workout.date,
+    status: workout.status,
+    title: workout.title,
+    focus_note: workout.focus_note,
+    outline_item_id: workout.outline_item_id,
+    total_steps: totalSteps,
+    completed_steps: completedSteps,
+    current_step_index: currentStep ? workout.current_step_index : null,
+    current_set: currentStep ? workout.current_set : null,
+    current_step: currentStep,
+    next_step: nextStep,
+    progress_summary: progressSummary,
+    next_prompt: nextPrompt,
+    started_at: workout.started_at,
+    updated_at: workout.updated_at,
+    ended_at: workout.ended_at,
+    steps: workout.steps.map(s => ({...s})),
+  };
+}
+
+function woMarkOutlineDoneIfLinked(root, outline, date, outlineItemId, nowIso) {
+  if (!outlineItemId || !outline?.loaded) return false;
+  const weekday = woWeekdayOf(date);
+  const item = outline.items.find(i => i.id === outlineItemId && i.enabled && woMatchesWeekday(i.days, weekday));
+  if (!item) return false;
+  const day = woLoadDay(root, date);
+  const prev = day.outline_status[item.id];
+  woPushDayHistory(day, `done:${item.id}:${item.title}`, nowIso);
+  day.outline_status[item.id] = {
+    status: 'done',
+    updated_at: nowIso,
+    snooze_until: null,
+    note: prev?.note ?? null,
+  };
+  woSaveDay(root, day);
+  return true;
 }
 
 function woLoadPlan(root, includeContent) {
@@ -1368,6 +1721,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     const allItems = woProjectItems(day.items, t);
     const weekly = woComputeWeeklyMetrics(root, outline, date, day);
     const activeLessons = woProjectActiveLessons(woLoadLessons(root), anchors, weekday);
+    const workout = woLoadWorkout(root);
+    const activeWorkout = workout && workout.date === date && workout.status === 'active' ? woProjectWorkout(workout) : null;
     const counts = {
       overdue: allOutline.filter(i => i.due_state === 'overdue').length,
       due: allOutline.filter(i => i.due_state === 'due').length,
@@ -1401,6 +1756,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       ...(includeWeekly ? {weekly_metrics: weekly} : {}),
       items: tempItems,
       active_lessons: activeLessons,
+      active_workout: activeWorkout,
       counts,
       call_brief: callBrief,
       plan_available: plan.available,
@@ -1444,7 +1800,9 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
   function watchoutItem(rawInput = {}) {
     const allItemKeys = [
       'action', 'id', 'query', 'title', 'kind', 'tier', 'minutes', 'due_in_minutes', 'due_at',
-      'trigger_event', 'note', 'mode', 'time', 'metric', 'value', 'delta', 'stage_key', 'stage_index', 'direction', 'date',
+      'trigger_event', 'note', 'mode', 'time', 'metric', 'value', 'delta', 'stage_key', 'stage_index', 'direction',
+      'focus_note', 'outline_item_id', 'workout_steps', 'step_index', 'replace_step', 'append_step', 'skip_step', 'completed',
+      'date',
     ];
     const keepForUpdate = rawInput?.action === 'update' ? ['action', 'due_at', 'trigger_event', 'note'] : ['action'];
     const input = stripUnusedEmpty(rawInput, allItemKeys, keepForUpdate);
@@ -1455,6 +1813,28 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     if (input.date !== undefined && !watchoutValidDate(input.date)) woFail('invalid_watchout_date');
     const date = input.date ?? today;
     const day = woLoadDay(root, date);
+
+    if (action === 'workout_undo') {
+      checkArgs(input, ['action', 'date'], ['action']);
+      const workout = woLoadWorkout(root);
+      if (!workout || workout.date !== date || workout.history.length === 0) woFail('watchout_nothing_to_undo');
+      const snap = workout.history.pop();
+      workout.status = snap.status;
+      workout.focus_note = snap.focus_note ?? null;
+      workout.steps = snap.steps;
+      workout.current_step_index = snap.current_step_index ?? null;
+      workout.current_set = snap.current_set ?? null;
+      workout.ended_at = snap.ended_at ?? null;
+      workout.updated_at = nowIso;
+      woSaveWorkout(root, workout);
+      return {
+        action: 'workout_undo',
+        date,
+        undone: snap.summary ?? '上一步训练变更',
+        workout: woProjectWorkout(workout),
+        recorded: true,
+      };
+    }
 
     if (action === 'undo_last') {
       checkArgs(input, ['action', 'date'], ['action']);
@@ -1609,6 +1989,199 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       };
     }
 
+    if (action === 'workout_start') {
+      checkArgs(input, ['action', 'title', 'workout_steps', 'focus_note', 'outline_item_id', 'note', 'date'], ['action', 'title', 'workout_steps']);
+      const title = woCleanText(input.title, 1, 160, 'invalid_watchout_title');
+      if (!Array.isArray(input.workout_steps) || input.workout_steps.length === 0 || input.workout_steps.length > WATCHOUT_LIMITS.workoutSteps) {
+        woFail('invalid_watchout_workout_steps');
+      }
+      const focusNote = woOptionalText(input.focus_note ?? input.note, 240, 'invalid_watchout_focus_note') ?? null;
+      let outlineItemId = null;
+      if (input.outline_item_id !== undefined) {
+        if (typeof input.outline_item_id !== 'string' || !WATCHOUT_ID_RE.test(input.outline_item_id)) {
+          woFail('invalid_watchout_id');
+        }
+        outlineItemId = input.outline_item_id;
+      }
+      const steps = input.workout_steps.map((rawStep, idx) => {
+        const parsed = woNormalizeWorkoutStepInput(rawStep);
+        return {
+          index: idx,
+          title: parsed.title,
+          sets: parsed.sets,
+          reps: parsed.reps,
+          duration_seconds: parsed.duration_seconds,
+          cue: parsed.cue,
+          completed_sets: 0,
+          status: idx === 0 ? 'active' : 'pending',
+          note: null,
+        };
+      });
+      const workout = {
+        format: 'watchout-workout-v1',
+        session_id: 'wk_' + woCrypto.randomBytes(6).toString('hex'),
+        date,
+        status: 'active',
+        title,
+        focus_note: focusNote,
+        outline_item_id: outlineItemId,
+        steps,
+        current_step_index: 0,
+        current_set: 1,
+        started_at: nowIso,
+        updated_at: nowIso,
+        ended_at: null,
+        history: [],
+      };
+      woSaveWorkout(root, workout);
+      return {action: 'workout_start', date, workout: woProjectWorkout(workout), recorded: true};
+    }
+
+    if (action === 'workout_advance') {
+      checkArgs(input, ['action', 'skip_step', 'note', 'date'], ['action']);
+      if (input.skip_step !== undefined && typeof input.skip_step !== 'boolean') woFail('invalid_request');
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note');
+      const workout = woLoadWorkout(root);
+      if (!workout || workout.date !== date || workout.status !== 'active') woFail('watchout_no_active_workout');
+      const curIdx = workout.current_step_index;
+      const step = curIdx !== null ? workout.steps[curIdx] : null;
+      if (!step || step.status !== 'active') woFail('watchout_no_active_workout');
+
+      const skipStep = input.skip_step === true;
+      woPushWorkoutHistory(workout, skipStep ? `skip_step:${curIdx}:${step.title}` : `advance:${curIdx}:${step.completed_sets + 1}/${step.sets}`, nowIso);
+      if (note !== undefined) step.note = note;
+      let outlineMarkedDone = false;
+
+      let stepFinished = false;
+      if (skipStep) {
+        step.status = 'skipped';
+        stepFinished = true;
+      } else {
+        step.completed_sets += 1;
+        if (step.completed_sets < step.sets) {
+          workout.current_set = step.completed_sets + 1;
+        } else {
+          step.completed_sets = step.sets;
+          step.status = 'done';
+          stepFinished = true;
+        }
+      }
+      if (stepFinished) {
+        const nextStep = workout.steps.find((s, i) => i > curIdx && s.status === 'pending')
+          ?? workout.steps.find(s => s.status === 'pending')
+          ?? null;
+        if (nextStep) {
+          nextStep.status = 'active';
+          workout.current_step_index = nextStep.index;
+          workout.current_set = nextStep.completed_sets + 1;
+        } else {
+          workout.status = 'completed';
+          workout.ended_at = nowIso;
+          workout.current_step_index = null;
+          workout.current_set = null;
+          outlineMarkedDone = woMarkOutlineDoneIfLinked(root, outline, date, workout.outline_item_id, nowIso);
+        }
+      }
+      workout.updated_at = nowIso;
+      woSaveWorkout(root, workout);
+      return {
+        action: 'workout_advance',
+        date,
+        workout: woProjectWorkout(workout),
+        ...(outlineMarkedDone ? {outline_marked_done: true} : {}),
+        recorded: true,
+      };
+    }
+
+    if (action === 'workout_adjust') {
+      checkArgs(input, ['action', 'focus_note', 'step_index', 'replace_step', 'append_step', 'note', 'date'], ['action']);
+      if (input.focus_note === undefined && input.replace_step === undefined && input.append_step === undefined && input.note === undefined) {
+        woFail('invalid_request');
+      }
+      const workout = woLoadWorkout(root);
+      if (!workout || workout.date !== date || workout.status !== 'active') woFail('watchout_no_active_workout');
+      const focusNote = input.focus_note !== undefined ? woOptionalText(input.focus_note, 240, 'invalid_watchout_focus_note') : undefined;
+      const note = input.note !== undefined ? woOptionalText(input.note, 300, 'invalid_watchout_note') : undefined;
+      const targetIdx = input.step_index !== undefined ? input.step_index : workout.current_step_index;
+      if ((input.step_index !== undefined || input.replace_step !== undefined)
+        && (!Number.isSafeInteger(targetIdx) || targetIdx < 0 || targetIdx >= workout.steps.length)) {
+        woFail('invalid_watchout_step_index');
+      }
+      const replacedSpec = input.replace_step !== undefined ? woNormalizeWorkoutStepInput(input.replace_step) : null;
+      const appendedSpec = input.append_step !== undefined ? woNormalizeWorkoutStepInput(input.append_step) : null;
+      if (appendedSpec && workout.steps.length >= WATCHOUT_LIMITS.workoutSteps) woFail('watchout_workout_steps_full');
+
+      woPushWorkoutHistory(workout, `adjust:${replacedSpec ? 'replace#' + targetIdx : ''}${appendedSpec ? '+append' : ''}${focusNote !== undefined ? '+focus' : ''}`, nowIso);
+      if (focusNote !== undefined) workout.focus_note = focusNote;
+      if (replacedSpec) {
+        const target = workout.steps[targetIdx];
+        const nextCompleted = target.status === 'done'
+          ? replacedSpec.sets
+          : Math.min(target.completed_sets, replacedSpec.sets - 1);
+        workout.steps[targetIdx] = {
+          index: targetIdx,
+          title: replacedSpec.title,
+          sets: replacedSpec.sets,
+          reps: replacedSpec.reps,
+          duration_seconds: replacedSpec.duration_seconds,
+          cue: replacedSpec.cue,
+          completed_sets: nextCompleted,
+          status: target.status,
+          note: note !== undefined ? note : target.note,
+        };
+        if (targetIdx === workout.current_step_index && target.status === 'active') {
+          workout.current_set = nextCompleted + 1;
+        }
+      } else if (note !== undefined && Number.isSafeInteger(targetIdx) && workout.steps[targetIdx]) {
+        workout.steps[targetIdx].note = note;
+      }
+      if (appendedSpec) {
+        workout.steps.push({
+          index: workout.steps.length,
+          title: appendedSpec.title,
+          sets: appendedSpec.sets,
+          reps: appendedSpec.reps,
+          duration_seconds: appendedSpec.duration_seconds,
+          cue: appendedSpec.cue,
+          completed_sets: 0,
+          status: 'pending',
+          note: null,
+        });
+      }
+      workout.updated_at = nowIso;
+      woSaveWorkout(root, workout);
+      return {action: 'workout_adjust', date, workout: woProjectWorkout(workout), recorded: true};
+    }
+
+    if (action === 'workout_end') {
+      checkArgs(input, ['action', 'completed', 'note', 'date'], ['action']);
+      if (input.completed !== undefined && typeof input.completed !== 'boolean') woFail('invalid_request');
+      const note = woOptionalText(input.note, 300, 'invalid_watchout_note');
+      const workout = woLoadWorkout(root);
+      if (!workout || workout.date !== date || workout.status !== 'active') woFail('watchout_no_active_workout');
+      const completed = input.completed === true;
+      woPushWorkoutHistory(workout, `end:${completed ? 'completed' : 'ended'}`, nowIso);
+      if (note !== undefined && workout.current_step_index !== null && workout.steps[workout.current_step_index]) {
+        workout.steps[workout.current_step_index].note = note;
+      }
+      workout.status = completed ? 'completed' : 'ended';
+      workout.ended_at = nowIso;
+      workout.updated_at = nowIso;
+      workout.current_step_index = null;
+      workout.current_set = null;
+      const outlineMarkedDone = completed
+        ? woMarkOutlineDoneIfLinked(root, outline, date, workout.outline_item_id, nowIso)
+        : false;
+      woSaveWorkout(root, workout);
+      return {
+        action: 'workout_end',
+        date,
+        workout: woProjectWorkout(workout),
+        ...(outlineMarkedDone ? {outline_marked_done: true} : {}),
+        recorded: true,
+      };
+    }
+
     if (['done', 'reopen', 'snooze', 'skip'].includes(action)) {
       const allowed = action === 'snooze'
         ? ['action', 'id', 'query', 'minutes', 'note', 'date']
@@ -1751,7 +2324,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
   function watchoutLesson(rawInput = {}) {
     if (!woObject(rawInput)) woFail('invalid_request');
     const allLessonKeys = [
-      'action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days',
+      'action', 'id', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days',
       'include_disabled', 'target_frontend', 'purpose', 'checklist_ids', 'opening_hint', 'ttl_minutes',
     ];
     const keepForUpdate = rawInput.action === 'update' ? ['time', 'days'] : [];
@@ -1828,23 +2401,38 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     };
 
     if (action === 'add') {
-      checkArgs(input, ['action', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'], ['trigger', 'advice']);
+      checkArgs(input, ['action', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days'], ['trigger', 'advice']);
       if (doc.items.length >= WATCHOUT_LIMITS.lessons) woFail('watchout_lessons_full');
       const trigger = woCleanText(input.trigger, 1, 120, 'invalid_watchout_trigger');
       const advice = woCleanText(input.advice, 1, 240, 'invalid_watchout_advice');
-      const appPackages = input.app_packages !== undefined ? woValidatePackages(input.app_packages) : [];
+      const category = input.category ?? 'reminder';
+      if (!WATCHOUT_LESSON_CATEGORIES.includes(category)) woFail('invalid_watchout_lesson_category');
+      const explicitEmptyPackages = Array.isArray(rawInput.app_packages) && rawInput.app_packages.length === 0;
+      const fromNames = input.app_names !== undefined ? woResolveAppNames(input.app_names) : [];
+      const hasAppNames = Array.isArray(input.app_names) && input.app_names.length > 0;
+      const fromPackages = input.app_packages !== undefined ? woValidatePackages(input.app_packages) : [];
       const cooldown = input.cooldown_minutes ?? 720;
       if (!Number.isSafeInteger(cooldown) || cooldown < 0 || cooldown > 10080) woFail('invalid_watchout_cooldown');
       const enabled = input.enabled ?? true;
       if (typeof enabled !== 'boolean') woFail('invalid_request');
       const time = woParseLessonTime(input.time);
       const days = woParseLessonDays(input.days);
+      let appPackages = (explicitEmptyPackages && !hasAppNames) ? [] : woMergePackages(fromPackages, fromNames);
+      if (appPackages.length === 0 && time === null && !explicitEmptyPackages) {
+        const detected = woMatchAliasPackages(trigger);
+        if (detected.length > 0) {
+          appPackages = woMergePackages(detected);
+        } else if (category === 'food_blacklist' || category === 'food_whitelist') {
+          appPackages = [...WATCHOUT_TAKEAWAY_PACKAGES];
+        }
+      }
       let id;
       do { id = 'ls_' + woCrypto.randomBytes(6).toString('hex'); } while (doc.items.some(i => i.id === id));
       const lesson = {
         id,
         trigger,
         advice,
+        category,
         app_packages: appPackages,
         cooldown_minutes: cooldown,
         enabled,
@@ -1861,14 +2449,29 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     }
 
     if (action === 'update') {
-      checkArgs(input, ['action', 'id', 'trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'], ['id']);
+      checkArgs(input, ['action', 'id', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days'], ['id']);
       if (typeof input.id !== 'string' || !WATCHOUT_LESSON_ID_RE.test(input.id)) woFail('invalid_watchout_lesson_id');
-      if (!['trigger', 'advice', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'].some(k => input[k] !== undefined)) woFail('invalid_request');
+      const resolvedFromNames = input.app_names !== undefined ? woResolveAppNames(input.app_names) : null;
+      const hasAppNames = Array.isArray(input.app_names) && input.app_names.length > 0;
+      if (!['trigger', 'advice', 'category', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'].some(k => input[k] !== undefined) && !hasAppNames) {
+        woFail('invalid_request');
+      }
       const lesson = doc.items.find(i => i.id === input.id);
       if (!lesson) woFail('watchout_lesson_not_found');
       const nextTrigger = input.trigger !== undefined ? woCleanText(input.trigger, 1, 120, 'invalid_watchout_trigger') : lesson.trigger;
       const nextAdvice = input.advice !== undefined ? woCleanText(input.advice, 1, 240, 'invalid_watchout_advice') : lesson.advice;
-      const nextPackages = input.app_packages !== undefined ? woValidatePackages(input.app_packages) : lesson.app_packages;
+      let nextCategory = WATCHOUT_LESSON_CATEGORIES.includes(lesson.category) ? lesson.category : 'reminder';
+      if (input.category !== undefined) {
+        if (!WATCHOUT_LESSON_CATEGORIES.includes(input.category)) woFail('invalid_watchout_lesson_category');
+        nextCategory = input.category;
+      }
+      let nextPackages = lesson.app_packages;
+      if (hasAppNames) {
+        const directPkgs = input.app_packages !== undefined ? woValidatePackages(input.app_packages) : [];
+        nextPackages = woMergePackages(directPkgs, resolvedFromNames);
+      } else if (input.app_packages !== undefined) {
+        nextPackages = woValidatePackages(input.app_packages);
+      }
       let nextCooldown = lesson.cooldown_minutes;
       if (input.cooldown_minutes !== undefined) {
         if (!Number.isSafeInteger(input.cooldown_minutes) || input.cooldown_minutes < 0 || input.cooldown_minutes > 10080) {
@@ -1883,6 +2486,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       pushHistory(`update:${lesson.id}:${lesson.trigger}`);
       lesson.trigger = nextTrigger;
       lesson.advice = nextAdvice;
+      lesson.category = nextCategory;
       lesson.app_packages = nextPackages;
       lesson.cooldown_minutes = nextCooldown;
       lesson.enabled = nextEnabled;
@@ -1921,6 +2525,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       .sort((a, b) => WATCHOUT_TIER_RANK[a.tier] - WATCHOUT_TIER_RANK[b.tier]);
     const activeLessons = woLoadLessons(root).items.filter(ls => ls.enabled);
     const metricAlerts = woComputeWeeklyMetrics(root, outline, today, day).alerts;
+    const workout = woLoadWorkout(root);
+    const activeWorkout = workout && workout.date === today && workout.status === 'active' ? woProjectWorkout(workout) : null;
 
     const lines = [];
     if (consumedBrief) {
@@ -1931,6 +2537,9 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       const label = mode.current === 'quiet' ? '安静模式' : '睡眠模式';
       const untilText = mode.until ? `（至 ${mode.until.slice(11, 16)}）` : '';
       lines.push(`当前模式：${label}${untilText}`);
+    }
+    if (activeWorkout) {
+      lines.push(`进行中训练：${woClip(activeWorkout.title, 18)} · ${woClip(activeWorkout.progress_summary, 48)}`);
     }
     if (metricAlerts.length) {
       const text = metricAlerts.slice(0, 2).map(a => woClip(a.summary, 42)).join('；')
@@ -1968,6 +2577,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       pending_items: pendingItems.map(i => ({id: i.id, title: i.title, kind: i.kind, tier: i.tier, due_state: i.due_state, trigger_event: i.trigger_event, due_at: i.due_at})),
       metric_alerts: metricAlerts,
       lessons_index: activeLessons.map(ls => `${woClip(ls.trigger, 24)}→${woClip(ls.advice, 36)}`),
+      active_workout: activeWorkout,
       summary: woCapBlock(lines.join('\n'), WATCHOUT_LIMITS.contextChars),
     };
   }

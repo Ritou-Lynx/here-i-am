@@ -658,4 +658,182 @@ void main() {
     expect((cue['response'] as Map)['interrupt'], isFalse);
     expect(((cue['response'] as Map)['instructions'] as String).length, 4000);
   });
+
+  test('call_timer 绑定 watchout 训练单锚点，并在 completed / active_workout=null / dispose 时清除', () {
+    fakeAsync((async) {
+      final sent = <Map<String, dynamic>>[];
+      late String nextQueryOutput;
+      late String nextActionOutput;
+
+      final queryTool = Tool(
+        name: 'i_query',
+        description: 'query',
+        parameters: const {
+          'type': 'object',
+          'properties': {
+            'tool': {'type': 'string'},
+            'arguments': {'type': 'object'},
+          },
+          'required': ['tool'],
+        },
+        parameterMode: ToolParameterMode.object,
+        executable: (Map<String, dynamic> _) async => nextQueryOutput,
+      );
+      final actionTool = Tool(
+        name: 'i_action',
+        description: 'action',
+        parameters: const {
+          'type': 'object',
+          'properties': {
+            'tool': {'type': 'string'},
+            'arguments': {'type': 'object'},
+          },
+          'required': ['tool', 'arguments'],
+        },
+        parameterMode: ToolParameterMode.object,
+        executable: (Map<String, dynamic> _) async => nextActionOutput,
+      );
+
+      final harness = MossToolHarness(
+        sendEvent: (_, payload) =>
+            sent.add(jsonDecode(payload) as Map<String, dynamic>),
+        externalTools: [queryTool, actionTool],
+      );
+      expect(harness.activeWorkoutAnchor, isNull);
+
+      void dispatchTool(String callId, String name, Map<String, dynamic> args) {
+        harness.handleEvent(MossLiveProtocol.parse(jsonEncode({
+          'action': 'response.function_call_arguments.done',
+          'data': {
+            'call_id': callId,
+            'name': name,
+            'arguments': jsonEncode(args),
+          },
+        }))!);
+      }
+
+      // 1. workout_start 激活锚点，并随 call_timer 到点注入 instructions
+      nextActionOutput = jsonEncode({
+        'ok': true,
+        'workout': {
+          'status': 'active',
+          'title': '腰背康复',
+          'progress_summary': '第1/3项 第1/2组',
+          'next_prompt': '猫牛式 30秒',
+        },
+      });
+      dispatchTool('a1', 'i_action', {
+        'tool': 'watchout_item',
+        'arguments': {'action': 'workout_start'},
+      });
+      async.flushMicrotasks();
+      expect(harness.activeWorkoutAnchor, '腰背康复｜第1/3项 第1/2组（猫牛式 30秒）');
+
+      sent.clear();
+      dispatchTool('t1', 'call_timer', {
+        'action': 'start',
+        'seconds': 30,
+        'label': '猫牛式',
+      });
+      sent.clear();
+      async.elapse(const Duration(seconds: 30));
+      expect(sent, hasLength(1));
+      final firstCue =
+          (sent.single['response'] as Map)['instructions'] as String;
+      expect(firstCue, contains('【当前训练单锚点：腰背康复｜第1/3项 第1/2组（猫牛式 30秒）】'));
+      expect(firstCue, contains('workout_advance'));
+
+      // 2. workout_advance 更新锚点（无 next_prompt 时不加空括号）
+      nextActionOutput = jsonEncode({
+        'ok': true,
+        'workout': {
+          'status': 'active',
+          'title': '腰背康复',
+          'progress_summary': '第1/3项 第2/2组',
+          'next_prompt': '',
+        },
+      });
+      dispatchTool('a2', 'i_action', {
+        'tool': 'watchout_item',
+        'arguments': {'action': 'workout_advance'},
+      });
+      async.flushMicrotasks();
+      expect(harness.activeWorkoutAnchor, '腰背康复｜第1/3项 第2/2组');
+
+      // 3. workout.status == 'completed' 清空锚点
+      nextActionOutput = jsonEncode({
+        'ok': true,
+        'workout': {
+          'status': 'completed',
+          'title': '腰背康复',
+        },
+      });
+      dispatchTool('a3', 'i_action', {
+        'tool': 'watchout_item',
+        'arguments': {'action': 'workout_advance'},
+      });
+      async.flushMicrotasks();
+      expect(harness.activeWorkoutAnchor, isNull);
+
+      // 4. watchout_today 返回 active_workout 时恢复锚点，并注入秒表到点指令
+      nextQueryOutput = jsonEncode({
+        'active_workout': {
+          'status': 'active',
+          'title': '拉伸训练',
+          'progress_summary': '第2/2项',
+          'next_prompt': '右腿拉伸',
+        },
+      });
+      dispatchTool('q1', 'i_query', {
+        'tool': 'watchout_today',
+        'arguments': {'include_plan': true},
+      });
+      async.flushMicrotasks();
+      expect(harness.activeWorkoutAnchor, '拉伸训练｜第2/2项（右腿拉伸）');
+
+      // 非 JSON 返回不影响现有锚点
+      nextQueryOutput = '还没连接 i MCP，请到设置里连接';
+      dispatchTool('q_non_json', 'i_query', {
+        'tool': 'watchout_today',
+      });
+      async.flushMicrotasks();
+      expect(harness.activeWorkoutAnchor, '拉伸训练｜第2/2项（右腿拉伸）');
+
+      dispatchTool('t2', 'call_timer', {
+        'action': 'start',
+        'seconds': 10,
+        'label': '右腿拉伸',
+      });
+      sent.clear();
+      async.elapse(const Duration(seconds: 10));
+      expect(sent, hasLength(1));
+      expect(
+        (sent.single['response'] as Map)['instructions'],
+        contains('【当前训练单锚点：拉伸训练｜第2/2项（右腿拉伸）】'),
+      );
+
+      // 5. watchout_today 返回 active_workout: null 清空锚点
+      nextQueryOutput = jsonEncode({'active_workout': null});
+      dispatchTool('q2', 'i_query', {
+        'tool': 'watchout_today',
+      });
+      async.flushMicrotasks();
+      expect(harness.activeWorkoutAnchor, isNull);
+
+      // 6. 恢复后 dispose() 也会清空锚点
+      nextQueryOutput = jsonEncode({
+        'active_workout': {
+          'status': 'active',
+          'title': '核心稳定',
+          'progress_summary': '第1/2项',
+        },
+      });
+      dispatchTool('q3', 'i_query', {'tool': 'watchout_today'});
+      async.flushMicrotasks();
+      expect(harness.activeWorkoutAnchor, '核心稳定｜第1/2项');
+
+      harness.dispose();
+      expect(harness.activeWorkoutAnchor, isNull);
+    });
+  });
 }

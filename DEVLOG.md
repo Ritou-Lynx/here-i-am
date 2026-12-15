@@ -1,3 +1,9 @@
+## 2026-12-15 Watch-out M2.5 体验闭环（动态训练单防失忆状态机、吃一堑长一智主动归档与可视化管理）
+- 动态训练单防失忆状态机：`watchout_item` 新增 `workout_start / workout_advance / workout_adjust / workout_undo / workout_end`（原子落盘 `workout_session.json`，04:00 跨日自动过期，整套完成自动打卡关联大纲节点），`watchout_today` 暴露 `active_workout` 并热注入 `i_context`；MOSS Live 1.1 `MossToolHarness` 捕获训练单进度锚点并在 `call_timer` 真秒表到点唤醒时自动喂回当前项/组与下一步要领，解决长语音通话、插话问答或重连后的组数失忆。
+- 吃一堑长一智无感归档与手机端可视化：`watchout_lesson` 新增 `category`（情境提醒 / 外卖避雷 / 好吃复购 / 生活经验）与 19 类常用中文 App 别名 `app_names` / 触发词自动绑包名（新候选 `server.mjs` `1a950837`，`oauth.mjs` `ac7106c4`）；手机端同一应用冷启动命中多条教训自动合并单条播报防刷屏，`我的 → 随身看护` 新增「进行中训练单」与「吃一堑长一智 & 红黑榜」管理面板（查看/开关/删除/手动新增）；更新文字与全双工语音提示词，对日常吐槽踩雷、好吃复购、忘打卡或改地址主动落库。
+
+---
+
 ## 2026-12-13 随身林埃 Watch-out M2（三档提醒引擎、自适应音频投递、通知闭环与 MOSS Live 1.1 原生工具秒表）
 - 跨 Isolate 原子提醒引擎：新增 `lib/data/services/watchout/`（`watchout_models.dart` / `watchout_store.dart` / `watchout_engine.dart` / `watchout_companion_service.dart`），统一 04:00 日界，汇合大纲定时/清单节点、MCP 饮食 `absence_check`、临时待办 `due_at`、`every: "40m"` 久坐循环与情境教训（前台包名白名单冷却 + `time`/`days` 周期提醒）；实现 A（18 分钟升级 `CallkitService` 来电 + 一次性通话简报 + 每日/昼夜频控）、B（最多 1 次复提，永不来电）、C（单次轻提醒）及 `quiet`/`sleep` 静默回普通态合并摘要，接入 `CompanionTaskHandler` 前台服务心跳与线控语音完成钩子。
 - Android 原生音频通道与自适应投递：新增 `WatchoutPlatformChannelHandler.kt`（同时挂载主 Activity 与常驻后台 Isolate 引擎，支持有线/USB/蓝牙耳机探测、`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` 压低音乐播报及 `UsageStatsManager` 白名单包名命中）；`WatchoutDeliveryRouter` 按耳机压音播报 / 居家轻声外放 / 外出纯震动通知自适应路由，并支持通知栏“已完成 / 推迟20分钟”免解锁后台直执与“我的 → 随身看护（Watch-out）”设置面板。

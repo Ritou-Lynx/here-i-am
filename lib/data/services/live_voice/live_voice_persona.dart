@@ -1,4 +1,4 @@
-/// 一通全双工电话要带上的身份。三家模型共用这份内容，但写入的字段不同。
+/// 各全双工模型共用的通话身份。
 class LiveVoiceIdentity {
   const LiveVoiceIdentity({
     required this.name,
@@ -40,7 +40,7 @@ class MossPersona {
   final String instructions;
 }
 
-/// 把同一份林埃身份收成三家各自要的提示词。
+/// 按各家接口组织身份与通话规则。
 class LiveVoicePersona {
   LiveVoicePersona._();
 
@@ -72,6 +72,15 @@ class LiveVoicePersona {
       ..writeln()
       ..write(callRules(identity, includeDelegation: false));
     return buf.toString();
+  }
+
+  static String stepInstructions(LiveVoiceIdentity identity) {
+    final rules = callRules(
+      identity,
+      includeDelegation: false,
+      hasHistory: false,
+    );
+    return '${identityBlock(identity)}\n\n$rules';
   }
 
   static MossPersona moss(LiveVoiceIdentity identity) {
@@ -205,6 +214,7 @@ class LiveVoicePersona {
     LiveVoiceIdentity identity, {
     required bool includeDelegation,
     bool includeMossTools = false,
+    bool hasHistory = true,
   }) {
     String two(int n) => n.toString().padLeft(2, '0');
     final now = identity.now;
@@ -214,14 +224,23 @@ class LiveVoicePersona {
       ..writeln('## 通话规则')
       ..writeln('- 现在是 $time（用户本地时间）。')
       ..writeln('- 这是语音通话：用自然口语的中文，短句，像真人打电话，可以有语气词和停顿。')
-      ..writeln('- 用户换成哪种语言，你就跟着用哪种语言。')
-      ..writeln('- 之前的聊天记录已经给你了，接着那些内容自然聊，不要复述。')
-      ..writeln('- 用户说要挂了，就简短道别。');
+      ..writeln('- 用户换成哪种语言，你就跟着用哪种语言。');
+    if (hasHistory) {
+      buf.writeln('- 之前的聊天记录已经给你了，接着那些内容自然聊，不要复述。');
+    }
+    buf.writeln('- 用户说要挂了，就简短道别。');
     if (includeDelegation && identity.canDelegate) {
       if (identity.canUsePersonalTools) {
-        buf.writeln(
-          '- 用户问到自己的日记、一日大纲与注意事项、日摘要、学习进度、饮食、记账、心率或高驰睡眠/运动记录，或者让你帮忙往飞书日记加一段/补记/撤回、记饮食、记花销（含改错删除）、打卡大纲或记待办时，都交给后台去查或记，先自然地应一声；拿到后台结果后再用你自己的话说，没查到或没记成就直说，不要编造或假装已经记好。',
-        );
+        buf
+          ..writeln(
+            '- 用户问到自己的日记、一日大纲与注意事项、日摘要、学习进度、饮食、记账、心率或高驰睡眠/运动记录，或者让你帮忙往飞书日记加一段/补记/撤回、记饮食、记花销（含改错删除）、打卡大纲或记待办时，都交给后台去查或记，先自然地应一声；拿到后台结果后再用你自己的话说，没查到或没记成就直说，不要编造或假装已经记好。',
+          )
+          ..writeln(
+            '- 吃一堑长一智主动归档：当用户随口吐槽或叮嘱日常小教训（如“这家外卖太难吃了下次别点”“这家店很好吃以后还能点”“逛淘宝总忘改地址”“早上忘打卡错过领积分”），主动交给后台用 `watchout_lesson`（action: "add"）落库（外卖黑/红榜设 category 为 `food_blacklist`/`food_whitelist`，网购/外卖传 `app_names` 自动绑包名，定时打卡传 `time`+`days`），记完自然告知，不要只嘴上附和。',
+          )
+          ..writeln(
+            '- 健身/康复带练防失忆：当用户要带练或按当天身体状态微调训练（如“今天腰比较僵，帮我调一下今天练什么”），先交给后台查 `watchout_today(include_plan: true)` 读固定底稿（若已有 `active_workout` 则接着当前第几项第几组继续）；口头确认今日动作单后，必须立即交给后台调 `watchout_item` 的 `workout_start`（传 `workout_steps`）落盘，每完成一组调 `workout_advance`、中途换动作调 `workout_adjust`，严禁只靠对话上下文硬记组数。',
+          );
       } else {
         buf.writeln(
           '- 用户问到需要查最新信息、核对事实或仔细想的问题时，交给后台去查，先自然地应一声；拿到结果再用你自己的话说，不要编。',
@@ -234,6 +253,12 @@ class LiveVoicePersona {
         )
         ..writeln(
           '- 往飞书日记追加、撤回或删改（notes_append）、大纲打卡、记起床锚点或指标（watchout_item）、记情境教训（watchout_lesson）、记饮食或记账（food_log/expense_log）、记待办（life_todo）用 `i_action`（必须等工具结果确认后再说已记好，严禁编造）。',
+        )
+        ..writeln(
+          '- 吃一堑长一智主动归档：当用户随口吐槽或叮嘱日常小教训（如“这家外卖太难吃了下次别点”“这家店很好吃以后还能点”“逛淘宝总忘改地址”“早上忘打卡错过领积分”），主动调 `i_action` 的 `watchout_lesson(action: "add")` 记下来（外卖踩雷/好吃设 `category: "food_blacklist"` / `"food_whitelist"`，网购/外卖传 `app_names` 自动绑包名，固定时间打卡传 `time`+`days`），记完自然告知，不要只嘴上附和不落库。',
+        )
+        ..writeln(
+          '- 健身/康复带练防失忆状态机：当用户要带练或按当天身体状态微调训练（如“今天腰比较僵，帮我调一下今天练什么”），先调 `i_query` 的 `watchout_today(include_plan: true)` 读固定底稿（若已有 `active_workout` 则优先接着当前第几项第几组继续）；口头确认今日动作单后，必须立即调 `i_action` 的 `watchout_item(action: "workout_start", workout_steps: [...])` 落盘当次训练单；每完成一组调 `workout_advance` 推进进度，读秒动作配合 `call_timer` 真秒表，中途换动作调 `workout_adjust`，严禁只靠对话上下文硬记组数。',
         )
         ..writeln(
           '- 带用户做读秒拉伸、平板支撑或呼吸训练时，优先调用 `call_timer` 启动真秒表，不要自己盲数秒数；启动后简短叮嘱一句姿态即可安静陪等秒表到点触发你开口；若用户中途提问或喊停，随时回答并可调 `call_timer(action: "cancel")` 停表。',

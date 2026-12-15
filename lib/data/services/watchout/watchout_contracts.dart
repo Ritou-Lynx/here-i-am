@@ -6,6 +6,8 @@
 /// dependencies.
 library;
 
+import 'watchout_models.dart';
+
 /// User's current physical place policy for loudspeaker routing when no
 /// external headset is connected.
 enum WatchoutPlaceMode {
@@ -240,6 +242,8 @@ class WatchoutDashboardSnapshot {
     this.lastSyncedAtIso,
     this.outlineRows = const [],
     this.recentLogs = const [],
+    this.activeWorkout,
+    this.lessons = const [],
   });
 
   final bool enabled;
@@ -253,7 +257,11 @@ class WatchoutDashboardSnapshot {
   final String? lastSyncedAtIso;
   final List<WatchoutOutlineRowSummary> outlineRows;
   final List<WatchoutLogEntry> recentLogs;
+  final WatchoutActiveWorkout? activeWorkout;
+  final List<WatchoutLesson> lessons;
 }
+
+typedef WatchoutCompanionController = WatchoutSettingsController;
 
 /// Controller interface injected into `WatchoutSettingsPage` so UI widget tests
 /// can run without real foreground services or MCP network calls.
@@ -267,6 +275,20 @@ abstract interface class WatchoutSettingsController {
   Future<void> openUsageAccessSettings();
   Future<void> syncNow();
   Future<void> markItemDone(String itemId);
+
+  /// All situational lessons (including disabled ones) for management UI.
+  List<WatchoutLesson> get lessons;
+
+  Future<bool> addLesson({
+    required String trigger,
+    required String advice,
+    String category = 'reminder',
+    List<String> appNames = const [],
+    String? time,
+  });
+
+  Future<bool> setLessonEnabled(String id, bool enabled);
+  Future<bool> deleteLesson(String id);
 }
 
 /// Lightweight cross-module hook so `BackgroundVoiceSession` (headset middle

@@ -2,11 +2,11 @@
 
 本文件只写现状，供林埃（i）与各会话读取。2026-10-23 之前的逐日记录已移入 [历史归档](archive/I_PROJECT_STATE_HISTORY_20261023.md)，过程细节见 [DEVLOG](../../DEVLOG.md)，总指挥规则和计划见 [总指挥交接](handoffs/COMMANDER_HANDOFF_20261022.md)。
 
-## 当前状态（2026-12-13）
+## 当前状态（2026-12-15）
 
 ### 生产
-- 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 Watch-out M1 并实测通过飞书日记读写与撤回；含跨端共享撤回、日记删改、`watchout_today(include_plan=true)` 私有训练计划语音带练规范及 M2 `watchout_lesson` 定时情境教训/`active_lessons` 的最新候选为 `server.mjs` `930365da`、`oauth.mjs` `ac7106c4` 待热换；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。
-- 手机端随身看护（Watch-out M2）与 MOSS Live 1.1 原生工具秒表已落地：`WatchoutCompanionService` 挂载于常驻前台服务（04:00 日界、五路确定性触发、A/B/C 三档升级与来电频控、`quiet`/`sleep` 静默合并），`WatchoutPlatformChannelHandler` + `WatchoutDeliveryRouter` 实现有线/蓝牙耳机压低音乐播报、居家轻声外放、外出纯震动通知与通知栏免解锁“已完成/推迟20分钟”闭环，设置页提供“随身看护（Watch-out）”看板；MOSS Live 1.1 接入 `MossToolHarness`（`i_query`、`i_action`、`coros_query` 与真秒表 `call_timer`）。
+- 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 Watch-out M2 `930365da`；含 M2.5 动态训练单防失忆状态机 `workout_*` / `active_workout`、情境教训分类与中文 App 名自动绑包名的最新候选为 `server.mjs` `1a950837`、`oauth.mjs` `ac7106c4` 待热换，《每日康复训练计划》已按 `plan.md` 投递 Taildrop 待落位 `watchout\plan.md`；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。
+- 手机端随身看护（Watch-out M2.5）与 MOSS Live 1.1 原生工具秒表已落地：`WatchoutCompanionService` 挂载于常驻前台服务（04:00 日界、五路确定性触发、A/B/C 三档升级与来电频控、同包名多教训合并防刷屏、`quiet`/`sleep` 静默合并），`WatchoutPlatformChannelHandler` + `WatchoutDeliveryRouter` 实现有线/蓝牙耳机压低音乐播报、居家轻声外放、外出纯震动通知与通知栏免解锁“已完成/推迟20分钟”闭环，设置页提供“随身看护（Watch-out）”看板（含「进行中训练单」卡片与「吃一堑长一智 & 红黑榜」可视化管理）；MOSS Live 1.1 接入 `MossToolHarness`（`i_query`、`i_action`、`coros_query` 与绑定训练单进度锚点的真秒表 `call_timer`）。
 - i MCP 现有工具：上下文与记忆（`i_context` 含 `today_watchout` 热注入、`i_chat_turn` 含 `due_watchout` 到点提醒、`i_recall`、`i_remember`）、一日大纲与情境教训（`watchout_today`、`watchout_item`、`watchout_lesson`）、饮食（`food_log` 含 `update_latest/void_latest`、`food_day`）、记账（`expense_log` 含 `update_latest/void_latest`、`expense_day`）、心率（`heart_rate`）、学习（`study_*`）、生活摘要/待办/长期档案（`life_digest`、`life_todo` 含增删改重开撤回、`life_profile`）、飞书笔记与日记追加删改（`notes_recent`、`notes_search`、`notes_read`、`notes_append`）。Sesame 已开放全套读写工具，手机端 `here_i_am_app` 开放只读查询 `i_query` 与受控领域写入 `i_action`。
 - 前端：claude_web、chatgpt_web、gemini_web、antigravity、sesame 都已与 Core 配对。Claude、ChatGPT、Antigravity、Sesame 真人验收通过；Gemini 能添加，但对话里工具调用不生效，用户 10-24 决定不再跟进。
 - 本机定时任务：`FeishuTutor-Daily`（06:30 学习账本）、`FeishuNotes-Mirror`（每 30 分钟加 19:20 笔记副本）、日摘要（04:30 定稿、07:30 晨间、19:30 白天版）。心率监听在本机 47866，经 tailscale serve 8447 访问。

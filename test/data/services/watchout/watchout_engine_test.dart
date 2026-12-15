@@ -1324,4 +1324,375 @@ void main() {
       expect(doneCalls, isNotEmpty);
     });
   });
+
+  group('Watchout M2.5 models, package burst merge & lesson CRUD', () {
+    test('WatchoutLesson parses category/enabled, categoryLabel, friendly app labels & activeWorkout', () {
+      final snapshot = WatchoutTodaySnapshot.fromJson({
+        'date': '2026-12-15',
+        'mode': {'current': 'normal'},
+        'active_workout': {
+          'session_id': 'wk_01',
+          'title': '下肢康复与核心训练',
+          'focus_note': '全程注意膝盖微屈，不憋气',
+          'progress_summary': '已完成热身，进入第2组臀桥',
+          'next_prompt': '做完告诉我，我们换侧卧抬腿',
+          'total_steps': 6,
+          'completed_steps': 2,
+          'current_step_index': 2,
+          'current_set': 2,
+        },
+        'active_lessons': [
+          {
+            'id': 'ls_blk',
+            'trigger': 'XX黄焖鸡',
+            'advice': '太咸别再点',
+            'category': 'food_blacklist',
+            'app_packages': [
+              'com.sankuai.meituan',
+              'com.sankuai.meituan.takeoutnew',
+              'me.ele',
+            ],
+            'enabled': true,
+          },
+          {
+            'id': 'ls_wht',
+            'trigger': 'YY轻食沙拉',
+            'advice': '鸡胸肉很嫩可复购',
+            'category': 'food_whitelist',
+            'app_packages': ['com.wudaokou.hippo', 'com.yaya.zone', 'cn.samsclub.app'],
+          },
+          {
+            'id': 'ls_exp',
+            'trigger': '下雨天骑车',
+            'advice': '提前放慢车速避开积水',
+            'category': 'experience',
+            'enabled': false,
+          },
+          {
+            'id': 'ls_sched',
+            'trigger': '每日早间签到',
+            'advice': '领今日积分',
+            'time': '09:20',
+          },
+          {
+            'id': 'ls_ctx',
+            'trigger': '逛淘宝',
+            'advice': '核对收货地址',
+            'app_packages': ['com.taobao.taobao', 'com.tmall.wireless', 'com.jingdong.app.mall', 'com.xunmeng.pinduoduo'],
+          },
+        ],
+      });
+
+      final workout = snapshot.activeWorkout;
+      expect(workout, isNotNull);
+      expect(workout!.sessionId, 'wk_01');
+      expect(workout.title, '下肢康复与核心训练');
+      expect(workout.focusNote, '全程注意膝盖微屈，不憋气');
+      expect(workout.progressSummary, '已完成热身，进入第2组臀桥');
+      expect(workout.nextPrompt, '做完告诉我，我们换侧卧抬腿');
+      expect(workout.totalSteps, 6);
+      expect(workout.completedSteps, 2);
+      expect(workout.currentStepIndex, 2);
+      expect(workout.currentSet, 2);
+      expect(snapshot.toJson()['active_workout']['session_id'], 'wk_01');
+
+      final lessons = snapshot.activeLessons;
+      expect(lessons[0].category, 'food_blacklist');
+      expect(lessons[0].categoryLabel, '外卖避雷');
+      expect(lessons[0].friendlyAppLabels, ['美团', '饿了么']);
+      expect(lessons[1].categoryLabel, '好吃复购');
+      expect(lessons[1].friendlyAppLabels, ['盒马', '叮咚买菜', '山姆']);
+      expect(lessons[2].categoryLabel, '生活经验');
+      expect(lessons[2].enabled, isFalse);
+      expect(lessons[3].category, 'reminder');
+      expect(lessons[3].categoryLabel, '定时提醒');
+      expect(lessons[4].categoryLabel, '情境提醒');
+      expect(lessons[4].friendlyAppLabels, ['淘宝', '天猫', '京东', '拼多多']);
+
+      expect(watchoutFriendlyAppLabel('com.dianping.v1'), '大众点评');
+      expect(watchoutFriendlyAppLabel('com.eg.android.AlipayGphone'), '支付宝');
+      expect(watchoutFriendlyAppLabel('com.tencent.mm'), '微信');
+      expect(watchoutFriendlyAppLabel('com.ss.android.lark'), '飞书');
+      expect(watchoutFriendlyAppLabel('com.xingin.xhs'), '小红书');
+      expect(watchoutFriendlyAppLabel('com.unknown.pkg'), 'com.unknown.pkg');
+      expect(lessons[0].toJson()['category'], 'food_blacklist');
+      expect(lessons[2].toJson()['enabled'], isFalse);
+    });
+
+    test('package burst merge combines 2+ matched lessons into one C-tier decision and updates all cooldowns', () {
+      const snap = WatchoutTodaySnapshot(
+        date: '2026-12-15',
+        activeLessons: [
+          WatchoutLesson(
+            id: 'ls_1',
+            trigger: 'XX黄焖鸡',
+            advice: '太咸别再点',
+            category: 'food_blacklist',
+            appPackages: ['com.sankuai.meituan'],
+          ),
+          WatchoutLesson(
+            id: 'ls_2',
+            trigger: 'YY麻辣烫',
+            advice: '上次太油了',
+            category: 'food_blacklist',
+            appPackages: ['com.sankuai.meituan'],
+          ),
+          WatchoutLesson(
+            id: 'ls_3',
+            trigger: '点外卖',
+            advice: '记得选不需要餐具',
+            category: 'reminder',
+            appPackages: ['com.sankuai.meituan'],
+          ),
+          WatchoutLesson(
+            id: 'ls_disabled',
+            trigger: '停用测试',
+            advice: '不应该触发',
+            category: 'food_blacklist',
+            appPackages: ['com.sankuai.meituan'],
+            enabled: false,
+          ),
+        ],
+      );
+
+      final now = DateTime(2026, 12, 15, 12, 0);
+      final hits = [
+        WatchoutForegroundPackageHit(
+          packageName: 'com.sankuai.meituan',
+          resumedAtMs: now.millisecondsSinceEpoch,
+        ),
+      ];
+
+      final res = engine.evaluate(
+        state: WatchoutLocalState.initial(),
+        snapshot: snap,
+        now: now,
+        recentPackageHits: hits,
+      );
+      expect(res.requests, hasLength(1));
+      final merged = res.requests.single;
+      expect(merged.id, contains('lesson_pkg_batch:ls_1'));
+      expect(merged.tier, WatchoutTier.c);
+      expect(merged.allowQuickActions, isFalse);
+      expect(merged.title, '随身提醒（3条）');
+      expect(
+        merged.spokenText,
+        '【避雷】XX黄焖鸡：太咸别再点；【避雷】YY麻辣烫：上次太油了；点外卖：记得选不需要餐具',
+      );
+      expect(res.nextState.proactiveCountToday, 1);
+      expect(res.nextState.lessonLastTriggeredAtMs['ls_1'], now.millisecondsSinceEpoch);
+      expect(res.nextState.lessonLastTriggeredAtMs['ls_2'], now.millisecondsSinceEpoch);
+      expect(res.nextState.lessonLastTriggeredAtMs['ls_3'], now.millisecondsSinceEpoch);
+      expect(res.nextState.lessonLastTriggeredAtMs.containsKey('ls_disabled'), isFalse);
+
+      // Re-evaluating 1 hour later is still blocked for all 3 lessons.
+      final resWithinCooldown = engine.evaluate(
+        state: res.nextState,
+        snapshot: snap,
+        now: now.add(const Duration(hours: 1)),
+        recentPackageHits: [
+          WatchoutForegroundPackageHit(
+            packageName: 'com.sankuai.meituan',
+            resumedAtMs: now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+          ),
+        ],
+      );
+      expect(resWithinCooldown.requests, isEmpty);
+
+      // 4+ matched lessons truncate body to 3 items + ' 等4条'
+      const snap4 = WatchoutTodaySnapshot(
+        date: '2026-12-15',
+        activeLessons: [
+          WatchoutLesson(
+            id: 'ls_a',
+            trigger: 'A店',
+            advice: '避雷A',
+            category: 'food_blacklist',
+            appPackages: ['me.ele'],
+          ),
+          WatchoutLesson(
+            id: 'ls_b',
+            trigger: 'B店',
+            advice: '复购B',
+            category: 'food_whitelist',
+            appPackages: ['me.ele'],
+          ),
+          WatchoutLesson(
+            id: 'ls_c',
+            trigger: 'C项',
+            advice: '经验C',
+            category: 'experience',
+            appPackages: ['me.ele'],
+          ),
+          WatchoutLesson(
+            id: 'ls_d',
+            trigger: 'D项',
+            advice: '提醒D',
+            category: 'reminder',
+            appPackages: ['me.ele'],
+          ),
+        ],
+      );
+      final res4 = engine.evaluate(
+        state: WatchoutLocalState.initial(),
+        snapshot: snap4,
+        now: now,
+        recentPackageHits: [
+          WatchoutForegroundPackageHit(
+            packageName: 'me.ele',
+            resumedAtMs: now.millisecondsSinceEpoch,
+          ),
+        ],
+      );
+      expect(res4.requests, hasLength(1));
+      expect(res4.requests.single.title, '随身提醒（4条）');
+      expect(
+        res4.requests.single.spokenText,
+        '【避雷】A店：避雷A；【复购】B店：复购B；C项：经验C 等4条',
+      );
+      expect(res4.nextState.lessonLastTriggeredAtMs.keys, containsAll(['ls_a', 'ls_b', 'ls_c', 'ls_d']));
+    });
+
+    test('WatchoutCompanionService refreshFromMcp and lesson CRUD sync and fall back gracefully', () async {
+      final tempDir = await Directory.systemTemp.createTemp('watchout_crud_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final mcp = _FakeMcpService();
+      final now = DateTime(2026, 12, 15, 11, 0);
+      final serverLessons = <Map<String, dynamic>>[
+        {
+          'id': 'ls_init_1',
+          'trigger': '逛淘宝',
+          'advice': '核对收货地址',
+          'category': 'reminder',
+          'app_packages': ['com.taobao.taobao'],
+          'enabled': true,
+        },
+        {
+          'id': 'ls_init_2',
+          'trigger': '旧外卖避雷',
+          'advice': '别点这家',
+          'category': 'food_blacklist',
+          'app_packages': ['com.sankuai.meituan'],
+          'enabled': false,
+        },
+      ];
+
+      mcp.handlers['watchout_today'] = (_) => _jsonResult({
+            'date': '2026-12-15',
+            'mode': {'current': 'normal'},
+            'active_workout': {
+              'session_id': 'wk_1',
+              'title': '午间肩颈拉伸',
+              'progress_summary': '第 1 / 3 个动作',
+              'focus_note': '保持沉肩',
+            },
+            'active_lessons': serverLessons.where((e) => e['enabled'] == true).toList(),
+          });
+
+      var failList = false;
+      mcp.handlers['watchout_lesson'] = (args) {
+        final action = args?['action'];
+        if (action == 'list') {
+          if (failList) {
+            return const McpToolCallResult(
+              isError: true,
+              content: [McpContentItem(type: 'text', text: 'legacy_error')],
+            );
+          }
+          return _jsonResult({'action': 'list', 'lessons': serverLessons});
+        }
+        if (action == 'add') {
+          final added = {
+            'id': 'ls_new_1',
+            'trigger': args?['trigger'],
+            'advice': args?['advice'],
+            'category': args?['category'] ?? 'reminder',
+            'app_packages': const ['com.sankuai.meituan'],
+            if (args?['time'] != null) 'time': args?['time'],
+            'enabled': true,
+          };
+          serverLessons.add(added);
+          return _jsonResult({'action': 'add', 'lesson': added});
+        }
+        if (action == 'update') {
+          final id = args?['id'];
+          final target = serverLessons.firstWhere((e) => e['id'] == id);
+          target['enabled'] = args?['enabled'];
+          return _jsonResult({'action': 'update', 'lesson': target});
+        }
+        if (action == 'delete') {
+          final id = args?['id'];
+          serverLessons.removeWhere((e) => e['id'] == id);
+          return _jsonResult({'action': 'delete', 'recorded': true});
+        }
+        return _jsonResult({'recorded': true});
+      };
+
+      final service = WatchoutCompanionService(
+        mcpService: mcp,
+        store: WatchoutStore(directory: tempDir),
+        now: () => now,
+        activeUserId: 'u_crud',
+      );
+      var notifications = 0;
+      service.addListener(() => notifications++);
+
+      // Initial refresh loads activeWorkout + all lessons (including disabled)
+      await service.refreshFromMcp();
+      expect(notifications, 1);
+      expect(service.lessons, hasLength(2));
+      expect(service.lessons.any((l) => !l.enabled), isTrue);
+      final dash = await service.loadSnapshot();
+      expect(dash.activeWorkout?.title, '午间肩颈拉伸');
+      expect(dash.lessons, hasLength(2));
+
+      // addLesson passes category, non-empty app_names, non-empty time, and refreshes
+      final addOk = await service.addLesson(
+        trigger: 'XX黄焖鸡',
+        advice: '太咸别再点',
+        category: 'food_blacklist',
+        appNames: const ['美团'],
+        time: '11:30',
+      );
+      expect(addOk, isTrue);
+      final addCall = mcp.calls.firstWhere(
+        (c) => c.tool == 'watchout_lesson' && c.arguments?['action'] == 'add',
+      );
+      expect(addCall.arguments, {
+        'action': 'add',
+        'trigger': 'XX黄焖鸡',
+        'advice': '太咸别再点',
+        'category': 'food_blacklist',
+        'app_names': ['美团'],
+        'time': '11:30',
+      });
+      expect(service.lessons, hasLength(3));
+
+      // setLessonEnabled updates and refreshes
+      final toggleOk = await service.setLessonEnabled('ls_new_1', false);
+      expect(toggleOk, isTrue);
+      expect(service.lessons.firstWhere((l) => l.id == 'ls_new_1').enabled, isFalse);
+
+      // deleteLesson deletes and refreshes
+      final deleteOk = await service.deleteLesson('ls_new_1');
+      expect(deleteOk, isTrue);
+      expect(service.lessons, hasLength(2));
+
+      // Legacy/offline watchout_lesson(list) failure falls back to activeLessons
+      failList = true;
+      await service.refreshFromMcp();
+      expect(service.lessons, hasLength(1));
+      expect(service.lessons.single.id, 'ls_init_1');
+
+      // Offline mutations return false without crashing
+      mcp.throwOnCall = true;
+      expect(
+        await service.addLesson(trigger: 't', advice: 'a'),
+        isFalse,
+      );
+      expect(await service.setLessonEnabled('ls_init_1', false), isFalse);
+      expect(await service.deleteLesson('ls_init_1'), isFalse);
+    });
+  });
 }

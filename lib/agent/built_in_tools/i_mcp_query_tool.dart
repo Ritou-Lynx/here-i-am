@@ -35,7 +35,7 @@ Tool buildIMcpQueryTool({IMcpQueryService? service}) {
 - heart_rate：历史心率或睡眠数据。
 - food_day：某日饮食；参数 date。
 - expense_day：记录在 i MCP 共同账本中的某日花销与合计；参数 date。
-- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed、include_weekly、include_plan（用户请求语音带练/跟练热身拉伸或问动作做法与禁忌时传 include_plan: true 读取完整训练计划与一步一报带练规范）。
+- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed、include_weekly、include_plan（传 include_plan: true 可读取固定康复/训练底稿 plan_markdown 与一步一报带练规范；同时返回 active_workout 记录当前进行中的训练单进度，断线重连或中途插话后可随时核对练到第几项第几组）。
 
 查不到就如实说没有，不要编造。引用日记内容时说明来自哪一天。''',
     parameters: {

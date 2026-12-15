@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,7 +36,9 @@ class WatchoutCompanionIdentity {
 
 /// Coordinates Watch-out M2 MCP sync, cross-isolate persisted state,
 /// deterministic engine evaluation, adaptive delivery, and UI settings control.
-class WatchoutCompanionService implements WatchoutSettingsController {
+class WatchoutCompanionService
+    with ChangeNotifier
+    implements WatchoutSettingsController {
   WatchoutCompanionService._()
       : _mcpService = null,
         _platformPort = const MethodChannelWatchoutPlatform(),
@@ -99,8 +102,16 @@ class WatchoutCompanionService implements WatchoutSettingsController {
   bool _ticking = false;
   bool _forceSyncRequested = false;
   int? _lastPackageQueryMs;
+  WatchoutTodaySnapshot? _latestSnapshot;
+  List<WatchoutLesson> _lessons = const [];
+  bool _lessonsLoaded = false;
 
   IMcpQueryService get _effectiveMcp => _mcpService ?? IMcpService.instance;
+
+  @override
+  List<WatchoutLesson> get lessons => _lessonsLoaded
+      ? List.unmodifiable(_lessons)
+      : (_latestSnapshot?.activeLessons ?? const []);
 
   /// Binds concrete platform/delivery ports (e.g. Worker 2 Android adapters) at
   /// app or foreground-service startup.
@@ -260,6 +271,7 @@ class WatchoutCompanionService implements WatchoutSettingsController {
       if (syncAttemptedAndSucceeded) {
         _forceSyncRequested = false;
       }
+      _latestSnapshot = committedState.lastSnapshot ?? _latestSnapshot;
 
       if (evalResult.requests.isEmpty) return;
 
@@ -336,6 +348,9 @@ class WatchoutCompanionService implements WatchoutSettingsController {
     }
 
     final snapshot = state.lastSnapshot;
+    if (snapshot != null) {
+      _latestSnapshot = snapshot;
+    }
     final effectiveMode =
         _engine.resolveEffectiveDisturbMode(state, snapshot, now);
     final rawUntilIso =
@@ -343,9 +358,10 @@ class WatchoutCompanionService implements WatchoutSettingsController {
     final disturbUntilIso =
         effectiveMode == WatchoutDisturbMode.normal ? null : rawUntilIso;
 
+    final snapshotMatchesDay = snapshot != null &&
+        (snapshot.date.isEmpty || snapshot.date == diaryDate);
     final rows = <WatchoutOutlineRowSummary>[];
-    if (snapshot != null &&
-        (snapshot.date.isEmpty || snapshot.date == diaryDate)) {
+    if (snapshotMatchesDay) {
       for (final item in snapshot.outlineItems) {
         final effectiveDue = _engine.resolveOutlineDueState(
           item,
@@ -394,6 +410,8 @@ class WatchoutCompanionService implements WatchoutSettingsController {
       lastSyncedAtIso: state.lastSyncedAtIso,
       outlineRows: rows,
       recentLogs: state.recentLogs,
+      activeWorkout: snapshotMatchesDay ? snapshot.activeWorkout : null,
+      lessons: lessons,
     );
   }
 
@@ -493,22 +511,131 @@ class WatchoutCompanionService implements WatchoutSettingsController {
 
   @override
   Future<void> syncNow() async {
+    await refreshFromMcp();
+  }
+
+  /// Refreshes both `watchout_today` and the full `watchout_lesson` list
+  /// (including disabled lessons) from MCP, falling back gracefully to
+  /// `_latestSnapshot?.activeLessons` when offline or on legacy servers.
+  Future<void> refreshFromMcp() async {
     final userId = await _resolveUserId();
-    if (userId == null) return;
     final fetched = await _fetchTodaySnapshotFromMcp();
-    if (fetched == null) return;
-    final nowIso = _now().toIso8601String();
-    _forceSyncRequested = false;
-    await _store.update(userId, (current) {
-      return current.copyWith(
-        lastSnapshot: fetched,
-        lastSyncedAtIso: nowIso,
-        lastDisturbMode: fetched.mode.current,
-        lastDisturbUntilIso: fetched.mode.untilIso,
-        clearLastDisturbUntil: fetched.mode.untilIso == null,
-        forceSyncNextTick: false,
+    if (fetched != null) {
+      _latestSnapshot = fetched;
+      _forceSyncRequested = false;
+      if (userId != null && userId.isNotEmpty) {
+        final nowIso = _now().toIso8601String();
+        await _store.update(userId, (current) {
+          return current.copyWith(
+            lastSnapshot: fetched,
+            lastSyncedAtIso: nowIso,
+            lastDisturbMode: fetched.mode.current,
+            lastDisturbUntilIso: fetched.mode.untilIso,
+            clearLastDisturbUntil: fetched.mode.untilIso == null,
+            forceSyncNextTick: false,
+          );
+        });
+      }
+    } else if (_latestSnapshot == null &&
+        userId != null &&
+        userId.isNotEmpty) {
+      final cached = await _store.read(userId);
+      _latestSnapshot = cached.lastSnapshot;
+    }
+
+    try {
+      final lessonsJson = await _tryCallMcpJson(
+        'watchout_lesson',
+        arguments: const {'action': 'list', 'include_disabled': true},
       );
-    });
+      final rawList = lessonsJson?['lessons'];
+      if (rawList is List) {
+        final parsed = <WatchoutLesson>[];
+        for (final entry in rawList) {
+          if (entry is Map<String, dynamic>) {
+            parsed.add(WatchoutLesson.fromJson(entry));
+          } else if (entry is Map) {
+            parsed.add(
+              WatchoutLesson.fromJson(Map<String, dynamic>.from(entry)),
+            );
+          }
+        }
+        _lessons = parsed;
+        _lessonsLoaded = true;
+      } else {
+        _lessons = _latestSnapshot?.activeLessons ?? const [];
+        _lessonsLoaded = false;
+      }
+    } catch (e) {
+      _logger.fine('watchout_lesson list failed, falling back: $e');
+      _lessons = _latestSnapshot?.activeLessons ?? const [];
+      _lessonsLoaded = false;
+    }
+
+    notifyListeners();
+  }
+
+  @override
+  Future<bool> addLesson({
+    required String trigger,
+    required String advice,
+    String category = 'reminder',
+    List<String> appNames = const [],
+    String? time,
+  }) async {
+    final trimmedTrigger = trigger.trim();
+    final trimmedAdvice = advice.trim();
+    if (trimmedTrigger.isEmpty || trimmedAdvice.isEmpty) return false;
+    final trimmedTime = time?.trim();
+    final normalizedApps = appNames
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    final args = <String, dynamic>{
+      'action': 'add',
+      'trigger': trimmedTrigger,
+      'advice': trimmedAdvice,
+      'category': category,
+      if (normalizedApps.isNotEmpty) 'app_names': normalizedApps,
+      if (trimmedTime != null && trimmedTime.isNotEmpty) 'time': trimmedTime,
+    };
+    final res = await _tryCallMcpJson('watchout_lesson', arguments: args);
+    if (res == null) return false;
+    await refreshFromMcp();
+    return true;
+  }
+
+  @override
+  Future<bool> setLessonEnabled(String id, bool enabled) async {
+    final trimmedId = id.trim();
+    if (trimmedId.isEmpty) return false;
+    final res = await _tryCallMcpJson(
+      'watchout_lesson',
+      arguments: {
+        'action': 'update',
+        'id': trimmedId,
+        'enabled': enabled,
+      },
+    );
+    if (res == null) return false;
+    await refreshFromMcp();
+    return true;
+  }
+
+  @override
+  Future<bool> deleteLesson(String id) async {
+    final trimmedId = id.trim();
+    if (trimmedId.isEmpty) return false;
+    final res = await _tryCallMcpJson(
+      'watchout_lesson',
+      arguments: {
+        'action': 'delete',
+        'id': trimmedId,
+      },
+    );
+    if (res == null) return false;
+    await refreshFromMcp();
+    return true;
   }
 
   @override

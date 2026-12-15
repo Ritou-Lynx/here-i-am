@@ -5,7 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {
+  WATCHOUT_APP_PACKAGE_ALIASES,
   WATCHOUT_COACH_GUIDE,
+  WATCHOUT_LESSON_CATEGORIES,
   WATCHOUT_TOOLS,
   WatchoutInputError,
   createWatchoutTools,
@@ -743,14 +745,20 @@ test('set_stage: manual advance & regress, cross-day persistence in state.json, 
 });
 
 test('WATCHOUT_TOOLS schemas use single-string JSON Schema types and handlers tolerate Sesame empty optional arguments', async t => {
-  for (const tool of WATCHOUT_TOOLS) {
-    for (const [propName, propSchema] of Object.entries(tool.inputSchema.properties)) {
-      assert.equal(
-        Array.isArray(propSchema.type),
-        false,
-        `${tool.name}.${propName} must not use union array type in inputSchema`,
-      );
+  const checkSchemaTypes = (schema, pathLabel) => {
+    if (!schema || typeof schema !== 'object') return;
+    if (Object.hasOwn(schema, 'type')) {
+      assert.equal(Array.isArray(schema.type), false, `${pathLabel} must not use union array type in inputSchema`);
     }
+    if (schema.properties) {
+      for (const [key, prop] of Object.entries(schema.properties)) {
+        checkSchemaTypes(prop, `${pathLabel}.${key}`);
+      }
+    }
+    if (schema.items) checkSchemaTypes(schema.items, `${pathLabel}[]`);
+  };
+  for (const tool of WATCHOUT_TOOLS) {
+    checkSchemaTypes(tool.inputSchema, tool.name);
   }
 
   const env = fixture(t, {clockMs: Date.parse('2026-12-14T10:00:00+08:00')});
@@ -835,7 +843,11 @@ test('WATCHOUT_TOOLS schemas use single-string JSON Schema types and handlers to
   assert.equal(withPlan.plan_available, true);
   assert.equal(withPlan.plan_markdown, syntheticPlan.trim());
   assert.equal(withPlan.coach_guide.mode, 'full_duplex_voice_coach');
-  assert.equal(withPlan.coach_guide.rules.length, 4);
+  assert.equal(withPlan.coach_guide.rules.length, 5);
+  assert.match(withPlan.coach_guide.rules.join('\n'), /workout_start/);
+  assert.match(withPlan.coach_guide.rules.join('\n'), /workout_advance/);
+  assert.match(withPlan.coach_guide.rules.join('\n'), /workout_adjust/);
+  assert.match(withPlan.coach_guide.rules.join('\n'), /call_timer/);
 });
 
 test('watchout_lesson lightweight periodic time/days, active_lessons projection in watchout_today, clear & undo_last', async t => {
@@ -918,6 +930,7 @@ test('watchout_lesson lightweight periodic time/days, active_lessons projection 
     id: 'ls_legacy01',
     trigger: '打开购物软件',
     advice: '先看清单再下单',
+    category: 'reminder',
     app_packages: ['com.taobao.taobao'],
     cooldown_minutes: 720,
     time: null,
@@ -995,6 +1008,320 @@ test('watchout_lesson lightweight periodic time/days, active_lessons projection 
   assert.equal(monCustom.resolved_time, null);
   assert.deepEqual(monCustom.days, ['mon', 'wed', 'fri']);
   assert.equal(monCustom.applies_today, true);
+});
+
+test('watchout_lesson categories, Chinese app_names aliases, trigger auto-mapping, and update semantics', async t => {
+  assert.deepEqual(WATCHOUT_LESSON_CATEGORIES, ['reminder', 'food_blacklist', 'food_whitelist', 'experience']);
+  assert.deepEqual(WATCHOUT_APP_PACKAGE_ALIASES['淘宝'], ['com.taobao.taobao', 'com.tmall.wireless']);
+  assert.deepEqual(WATCHOUT_APP_PACKAGE_ALIASES['12306'], ['com.MobileTicket']);
+
+  const env = fixture(t, {clockMs: Date.parse('2026-12-14T11:30:00+08:00')});
+  const {handlers} = env.wt;
+
+  // Invalid category fails closed
+  await expectCode(handlers.watchout_lesson({
+    action: 'add',
+    trigger: '测试',
+    advice: '测试建议',
+    category: 'unknown_cat',
+  }), 'invalid_watchout_lesson_category');
+
+  // Invalid app_names fails closed
+  await expectCode(handlers.watchout_lesson({
+    action: 'add',
+    trigger: '测试',
+    advice: '测试建议',
+    app_names: [''],
+  }), 'invalid_watchout_app_name');
+
+  // 1. app_names resolves Chinese aliases + direct valid package names + substring match, deduped & capped at 10
+  const byNames = await handlers.watchout_lesson({
+    action: 'add',
+    category: 'experience',
+    trigger: '出行买票下单前',
+    advice: '核对车站与身份证',
+    app_names: ['12306', '携程APP', '小红书', 'com.custom.travel', 'com.xingin.xhs'],
+  });
+  assert.equal(byNames.lesson.category, 'experience');
+  assert.deepEqual(byNames.lesson.app_packages, ['com.MobileTicket', 'ctrip.android.view', 'com.xingin.xhs', 'com.custom.travel']);
+
+  // 2. Trigger auto-detection when app_packages/app_names omitted & time is null
+  const taobaoAuto = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '逛淘宝下单',
+    advice: '核对收货城市',
+  });
+  assert.equal(taobaoAuto.lesson.category, 'reminder');
+  assert.deepEqual(taobaoAuto.lesson.app_packages, ['com.taobao.taobao', 'com.tmall.wireless']);
+
+  // "点美团外卖" matches 美团 packages without pulling in me.ele from "外卖"
+  const meituanAuto = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '点美团外卖',
+    advice: '备注少油少盐',
+  });
+  assert.deepEqual(meituanAuto.lesson.app_packages, ['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew']);
+
+  // "淘宝闪购" matches me.ele without pulling in com.taobao.taobao from "淘宝"
+  const shangouAuto = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '用淘宝闪购买水果',
+    advice: '检查满减',
+  });
+  assert.deepEqual(shangouAuto.lesson.app_packages, ['me.ele']);
+
+  // 3. food_blacklist / food_whitelist default to takeaway packages when no app alias in trigger & time is null
+  const foodBlacklist = await handlers.watchout_lesson({
+    action: 'add',
+    category: 'food_blacklist',
+    trigger: '晚饭忌重辣',
+    advice: '肠胃敏感期别点麻辣烫',
+  });
+  assert.deepEqual(foodBlacklist.lesson.app_packages, ['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew', 'me.ele']);
+
+  const foodWhitelist = await handlers.watchout_lesson({
+    action: 'add',
+    category: 'food_whitelist',
+    trigger: '清淡加餐推荐',
+    advice: '蒸蛋、粥、白灼青菜',
+  });
+  assert.deepEqual(foodWhitelist.lesson.app_packages, ['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew', 'me.ele']);
+
+  // Scheduled time suppresses auto-binding, and explicit app_packages: [] is respected even with trigger keywords
+  const timedFood = await handlers.watchout_lesson({
+    action: 'add',
+    category: 'food_blacklist',
+    trigger: '点美团外卖别喝冰饮',
+    advice: '选温热饮品',
+    time: '12:00',
+  });
+  assert.deepEqual(timedFood.lesson.app_packages, []);
+
+  const explicitEmpty = await handlers.watchout_lesson({
+    action: 'add',
+    category: 'food_blacklist',
+    trigger: '逛淘宝买零食',
+    advice: '少吃高糖零食',
+    app_packages: [],
+  });
+  assert.deepEqual(explicitEmpty.lesson.app_packages, []);
+
+  // Cap at 10 packages when merging many aliases
+  const capped = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '多平台比价',
+    advice: '看清运费险',
+    app_names: ['淘宝', '外卖', '京东', '拼多多', '盒马', '叮咚', '山姆', '闲鱼', '支付宝', '微信'],
+  });
+  assert.equal(capped.lesson.app_packages.length, 10);
+
+  // 4. Update category, replace via app_names, merge app_packages + app_names, ignore empty app_names: [], clear via app_packages: []
+  const upd1 = await handlers.watchout_lesson({
+    action: 'update',
+    id: explicitEmpty.lesson.id,
+    category: 'food_whitelist',
+    app_names: ['山姆', '盒马'],
+  });
+  assert.equal(upd1.lesson.category, 'food_whitelist');
+  assert.deepEqual(upd1.lesson.app_packages, ['cn.samsclub.app', 'com.wudaokou.hippo']);
+
+  // Sesame empty array app_names: [] when updating advice must NOT clear existing app_packages
+  const updSesame = await handlers.watchout_lesson({
+    action: 'update',
+    id: explicitEmpty.lesson.id,
+    advice: '优先买原味坚果和酸奶',
+    app_names: [],
+  });
+  assert.deepEqual(updSesame.lesson.app_packages, ['cn.samsclub.app', 'com.wudaokou.hippo']);
+
+  // Merge direct app_packages + app_names on update
+  const updMerge = await handlers.watchout_lesson({
+    action: 'update',
+    id: explicitEmpty.lesson.id,
+    app_packages: ['com.custom.shop'],
+    app_names: ['点评'],
+  });
+  assert.deepEqual(updMerge.lesson.app_packages, ['com.custom.shop', 'com.dianping.v1']);
+
+  // Clear with explicit app_packages: [] without app_names
+  const updClear = await handlers.watchout_lesson({
+    action: 'update',
+    id: explicitEmpty.lesson.id,
+    app_packages: [],
+  });
+  assert.deepEqual(updClear.lesson.app_packages, []);
+
+  // active_lessons in watchout_today includes category
+  const today = await handlers.watchout_today({});
+  assert.equal(today.active_lessons.find(l => l.id === explicitEmpty.lesson.id).category, 'food_whitelist');
+});
+
+test('persistent workout session state machine: start, multi-set advance, adjust, undo, outline auto-done, end, and 04:00 expiry', async t => {
+  // 2026-12-14 is Monday (core_strength is scheduled on Mon/Thu)
+  const env = fixture(t, {withOutline: false, clockMs: Date.parse('2026-12-14T19:00:00+08:00')});
+  writeFileSync(join(env.watchoutDir, 'outline.json'), JSON.stringify(SYNTHETIC_DAILY_OUTLINE_V1, null, 2));
+  const {handlers} = env.wt;
+
+  // Fail closed when no active workout
+  await expectCode(handlers.watchout_item({action: 'workout_advance'}), 'watchout_no_active_workout');
+  await expectCode(handlers.watchout_item({action: 'workout_adjust', focus_note: '测试'}), 'watchout_no_active_workout');
+  await expectCode(handlers.watchout_item({action: 'workout_end'}), 'watchout_no_active_workout');
+  await expectCode(handlers.watchout_item({action: 'workout_undo'}), 'watchout_nothing_to_undo');
+
+  // Empty workout_steps fails closed
+  await expectCode(handlers.watchout_item({
+    action: 'workout_start',
+    title: '空训练',
+    workout_steps: [],
+  }), 'invalid_watchout_workout_steps');
+
+  // Start workout linked to outline_item_id: 'core_strength' with Sesame empty optional args
+  const started = await handlers.watchout_item({
+    action: 'workout_start',
+    title: '晚间腰背核心定制跟练',
+    focus_note: '今天腰比较僵，重点放松腰',
+    outline_item_id: 'core_strength',
+    note: '',
+    date: '',
+    workout_steps: [
+      {title: '小幅猫式伸展', sets: 3, duration_seconds: 30, cue: '慢呼吸不塌腰', reps: '',},
+      {title: '臀桥激活', sets: 2, reps: '12次', cue: '顶峰停顿1秒'},
+      {title: '仰卧腹式呼吸', sets: 1, duration_seconds: 20},
+    ],
+  });
+  assert.equal(started.action, 'workout_start');
+  assert.match(started.workout.session_id, /^wk_[0-9a-f]{12}$/);
+  assert.equal(started.workout.status, 'active');
+  assert.equal(started.workout.total_steps, 3);
+  assert.equal(started.workout.completed_steps, 0);
+  assert.equal(started.workout.current_step_index, 0);
+  assert.equal(started.workout.current_set, 1);
+  assert.equal(started.workout.current_step.title, '小幅猫式伸展');
+  assert.equal(started.workout.next_step.title, '臀桥激活');
+  assert.match(started.workout.progress_summary, /第 1\/3 项「小幅猫式伸展」第 1\/3 组（30秒）/);
+  assert.match(started.workout.next_prompt, /call_timer/);
+
+  // Verify workout_session.json format on disk + hot injection in watchout_today & contextBlock
+  const onDisk = JSON.parse(readFileSync(join(env.watchoutDir, 'workout_session.json'), 'utf8'));
+  assert.equal(onDisk.format, 'watchout-workout-v1');
+  const today1 = await handlers.watchout_today({});
+  assert.equal(today1.active_workout.session_id, started.workout.session_id);
+  const ctx1 = env.wt.contextBlock({frontend: 'sesame'});
+  assert.match(ctx1.summary, /进行中训练：晚间腰背核心定制跟练/);
+  assert.ok([...ctx1.summary].length <= 360);
+
+  // Advance set 1 -> still step 0, now set 2/3
+  const adv1 = await handlers.watchout_item({action: 'workout_advance', note: '第一组腰部略紧'});
+  assert.equal(adv1.workout.current_step_index, 0);
+  assert.equal(adv1.workout.current_set, 2);
+  assert.equal(adv1.workout.current_step.completed_sets, 1);
+  assert.equal(adv1.workout.current_step.note, '第一组腰部略紧');
+  assert.match(adv1.workout.progress_summary, /第 2\/3 组（30秒）/);
+
+  // Advance set 2 -> now completed_sets=2, current_set=3
+  await handlers.watchout_item({action: 'workout_advance'});
+
+  // Adjust current active step (completed_sets=2) with replace_step sets=2 -> clamps completed_sets to 1 (< 2) & current_set = 2!
+  // Also append a 4th cooldown step and update focus_note
+  const adj = await handlers.watchout_item({
+    action: 'workout_adjust',
+    focus_note: '改为小幅退阶并增加放松',
+    replace_step: {title: '婴儿式放松伸展', sets: 2, duration_seconds: 25, cue: '双膝微开不憋气'},
+    append_step: {title: '双膝抱胸滚背', sets: 1, duration_seconds: 15},
+  });
+  assert.equal(adj.workout.focus_note, '改为小幅退阶并增加放松');
+  assert.equal(adj.workout.total_steps, 4);
+  assert.equal(adj.workout.current_step.title, '婴儿式放松伸展');
+  assert.equal(adj.workout.current_step.status, 'active');
+  assert.equal(adj.workout.current_step.completed_sets, 1);
+  assert.equal(adj.workout.current_set, 2);
+  assert.equal(adj.workout.steps[3].title, '双膝抱胸滚背');
+
+  // workout_undo restores pre-adjust step list (3 steps, 小幅猫式伸展 at set 3/3)
+  const undoneAdj = await handlers.watchout_item({action: 'workout_undo'});
+  assert.equal(undoneAdj.workout.total_steps, 3);
+  assert.equal(undoneAdj.workout.current_step.title, '小幅猫式伸展');
+  assert.equal(undoneAdj.workout.current_set, 3);
+
+  // Skip remaining set of step 0 -> moves to step 1 (臀桥激活, set 1/2)
+  const skipped = await handlers.watchout_item({action: 'workout_advance', skip_step: true});
+  assert.equal(skipped.workout.steps[0].status, 'skipped');
+  assert.equal(skipped.workout.current_step_index, 1);
+  assert.equal(skipped.workout.current_set, 1);
+  assert.equal(skipped.workout.current_step.title, '臀桥激活');
+
+  // Finish step 1 (2 sets) and step 2 (1 set) -> auto-completes session and marks core_strength done!
+  await handlers.watchout_item({action: 'workout_advance'}); // step 1 set 1
+  await handlers.watchout_item({action: 'workout_advance'}); // step 1 set 2 -> advances to step 2
+  const finished = await handlers.watchout_item({action: 'workout_advance'}); // step 2 set 1 -> completed!
+  assert.equal(finished.workout.status, 'completed');
+  assert.equal(finished.workout.current_step, null);
+  assert.equal(finished.workout.next_step, null);
+  assert.equal(finished.outline_marked_done, true);
+  assert.match(finished.workout.progress_summary, /已完成全部 3 项/);
+  assert.match(finished.workout.next_prompt, /log_metric/);
+
+  const afterDone = await handlers.watchout_today({});
+  assert.equal(afterDone.active_workout, null);
+  assert.equal(afterDone.outline_items.find(i => i.id === 'core_strength').due_state, 'done');
+
+  // workout_undo can step back from completed state
+  const undoneFinish = await handlers.watchout_item({action: 'workout_undo'});
+  assert.equal(undoneFinish.workout.status, 'active');
+  assert.equal(undoneFinish.workout.current_step_index, 2);
+
+  // workout_end with completed: false does NOT mark outline done; start new & workout_end(completed: true) DOES
+  await handlers.watchout_item({action: 'workout_end', completed: false, note: '临时中断'});
+  assert.equal((await handlers.watchout_today({})).active_workout, null);
+
+  await handlers.watchout_item({
+    action: 'workout_start',
+    title: '晨间热身速练',
+    outline_item_id: 'morning_warmup',
+    workout_steps: [{title: '肩绕环', sets: 1, reps: '10次'}],
+  });
+  const endedDone = await handlers.watchout_item({action: 'workout_end', completed: true});
+  assert.equal(endedDone.workout.status, 'completed');
+  assert.equal(endedDone.outline_marked_done, true);
+  assert.equal((await handlers.watchout_today({})).outline_items.find(i => i.id === 'morning_warmup').due_state, 'done');
+
+  // 04:00 next-day stale session expiry
+  await handlers.watchout_item({
+    action: 'workout_start',
+    title: '深夜拉伸',
+    workout_steps: [{title: '猫式伸展', sets: 2, duration_seconds: 30}],
+  });
+  // At 03:45 next calendar morning: still diary day 2026-12-14 -> still active!
+  env.setClock('2026-12-15T03:45:00+08:00');
+  assert.equal((await handlers.watchout_today({})).active_workout.title, '深夜拉伸');
+  // At 04:00 next calendar morning: new diary day 2026-12-15 -> stale active workout expires to null!
+  env.setClock('2026-12-15T04:00:00+08:00');
+  assert.equal((await handlers.watchout_today({})).active_workout, null);
+  assert.doesNotMatch(env.wt.contextBlock({frontend: 'sesame'}).summary, /进行中训练/);
+  await expectCode(handlers.watchout_item({action: 'workout_advance'}), 'watchout_no_active_workout');
+});
+
+test('symlinked workout_session.json is refused on read and write', async t => {
+  const env = fixture(t, {clockMs: Date.parse('2026-12-14T19:00:00+08:00')});
+  const outside = mkdtempSync(join(tmpdir(), 'watchout-wk-outside-'));
+  t.after(() => rmSync(outside, {recursive: true, force: true}));
+  const secretFile = join(outside, 'secret_workout.json');
+  writeFileSync(secretFile, JSON.stringify({format: 'watchout-workout-v1'}));
+  try {
+    symlinkSync(secretFile, join(env.watchoutDir, 'workout_session.json'));
+  } catch (error) {
+    if (error.code === 'EPERM') {
+      t.skip('Windows symlink privilege not enabled in this environment');
+      return;
+    }
+    throw error;
+  }
+  await expectCode(env.wt.handlers.watchout_today({}), 'watchout_path_forbidden');
+  await expectCode(env.wt.handlers.watchout_item({
+    action: 'workout_start',
+    title: '测试',
+    workout_steps: [{title: '动作1'}],
+  }), 'watchout_path_forbidden');
 });
 
 

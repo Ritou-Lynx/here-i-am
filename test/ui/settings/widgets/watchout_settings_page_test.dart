@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:memex/data/services/background_voice_session.dart';
 import 'package:memex/data/services/watchout/watchout_contracts.dart';
+import 'package:memex/data/services/watchout/watchout_models.dart';
 import 'package:memex/ui/core/themes/spring_rain_ui_tokens.dart';
 import 'package:memex/ui/settings/widgets/watchout_settings_page.dart';
 
@@ -21,6 +22,14 @@ class _FakeWatchoutSettingsController implements WatchoutSettingsController {
   int openUsageAccessCalls = 0;
   int syncNowCalls = 0;
   final List<String> markedDoneIds = [];
+  bool nextAddLessonResult = true;
+  bool nextMutateLessonResult = true;
+  final List<Map<String, dynamic>> addLessonCalls = [];
+  final List<(String, bool)> setLessonEnabledCalls = [];
+  final List<String> deleteLessonCalls = [];
+
+  @override
+  List<WatchoutLesson> get lessons => snapshot.lessons;
 
   static WatchoutDashboardSnapshot _defaultSnapshot() {
     final now = DateTime.now();
@@ -144,6 +153,78 @@ class _FakeWatchoutSettingsController implements WatchoutSettingsController {
     snapshot = _copy(outlineRows: updatedRows);
   }
 
+  @override
+  Future<bool> addLesson({
+    required String trigger,
+    required String advice,
+    String category = 'reminder',
+    List<String> appNames = const [],
+    String? time,
+  }) async {
+    addLessonCalls.add({
+      'trigger': trigger,
+      'advice': advice,
+      'category': category,
+      'appNames': appNames,
+      'time': time,
+    });
+    if (!nextAddLessonResult) return false;
+    const appNameToPkg = {
+      '淘宝': 'com.taobao.taobao',
+      '美团': 'com.sankuai.meituan',
+      '饿了么': 'me.ele',
+      '京东': 'com.jingdong.app.mall',
+      '拼多多': 'com.xunmeng.pinduoduo',
+    };
+    final pkgs = appNames.map((n) => appNameToPkg[n] ?? n).toList();
+    final created = WatchoutLesson(
+      id: 'ls_added_${snapshot.lessons.length + 1}',
+      trigger: trigger,
+      advice: advice,
+      category: category,
+      appPackages: pkgs,
+      time: time,
+      resolvedTime: time,
+      enabled: true,
+    );
+    snapshot = _copy(lessons: [...snapshot.lessons, created]);
+    return true;
+  }
+
+  @override
+  Future<bool> setLessonEnabled(String id, bool enabled) async {
+    setLessonEnabledCalls.add((id, enabled));
+    if (!nextMutateLessonResult) return false;
+    final updated = snapshot.lessons.map((l) {
+      if (l.id != id) return l;
+      return WatchoutLesson(
+        id: l.id,
+        trigger: l.trigger,
+        advice: l.advice,
+        category: l.category,
+        appPackages: l.appPackages,
+        cooldownMinutes: l.cooldownMinutes,
+        time: l.time,
+        resolvedTime: l.resolvedTime,
+        days: l.days,
+        appliesToday: l.appliesToday,
+        enabled: enabled,
+      );
+    }).toList();
+    snapshot = _copy(lessons: updated);
+    return true;
+  }
+
+  @override
+  Future<bool> deleteLesson(String id) async {
+    deleteLessonCalls.add(id);
+    if (!nextMutateLessonResult) return false;
+    snapshot = _copy(
+      lessons: snapshot.lessons.where((l) => l.id != id).toList(),
+    );
+    return true;
+  }
+
   WatchoutDashboardSnapshot _copy({
     bool? enabled,
     WatchoutPlaceMode? placeMode,
@@ -157,6 +238,8 @@ class _FakeWatchoutSettingsController implements WatchoutSettingsController {
     String? lastSyncedAtIso,
     List<WatchoutOutlineRowSummary>? outlineRows,
     List<WatchoutLogEntry>? recentLogs,
+    WatchoutActiveWorkout? activeWorkout,
+    List<WatchoutLesson>? lessons,
   }) {
     return WatchoutDashboardSnapshot(
       enabled: enabled ?? snapshot.enabled,
@@ -173,6 +256,8 @@ class _FakeWatchoutSettingsController implements WatchoutSettingsController {
       lastSyncedAtIso: lastSyncedAtIso ?? snapshot.lastSyncedAtIso,
       outlineRows: outlineRows ?? snapshot.outlineRows,
       recentLogs: recentLogs ?? snapshot.recentLogs,
+      activeWorkout: activeWorkout ?? snapshot.activeWorkout,
+      lessons: lessons ?? snapshot.lessons,
     );
   }
 }
@@ -335,5 +420,179 @@ void main() {
     final reminder = buildBackgroundVoiceTurnReminder('我坐下开始工作啦');
     expect(reminder, isNotNull);
     expect(reminder, contains('HEADSET VOICE QUICK TURN'));
+  });
+
+  testWidgets('renders active workout card when activeWorkout is present and hides when null',
+      (tester) async {
+    final withoutWorkout = _FakeWatchoutSettingsController();
+    await pumpWatchoutPage(tester, controller: withoutWorkout);
+    expect(find.text('进行中训练单'), findsNothing);
+
+    final withWorkout = _FakeWatchoutSettingsController(
+      initial: const WatchoutDashboardSnapshot(
+        enabled: true,
+        placeMode: WatchoutPlaceMode.home,
+        disturbMode: WatchoutDisturbMode.normal,
+        packageTriggerEnabled: true,
+        usageAccessGranted: true,
+        dailyCallCap: 3,
+        callsUsedToday: 0,
+        activeWorkout: WatchoutActiveWorkout(
+          sessionId: 'wk_1',
+          title: '晚间核心与肩颈放松训练单',
+          progressSummary: '已完成死虫式 2 组，准备进入最后一组臀桥',
+          focusNote: '腰椎保持贴地，呼气收核心不憋气',
+          nextPrompt: '做完说“好了”',
+          totalSteps: 5,
+          completedSteps: 3,
+          currentStepIndex: 3,
+          currentSet: 2,
+        ),
+      ),
+    );
+    await pumpWatchoutPage(tester, controller: withWorkout);
+
+    expect(
+      find.byKey(const ValueKey('watchout_active_workout_card')),
+      findsOneWidget,
+    );
+    expect(find.text('进行中训练单'), findsOneWidget);
+    expect(find.text('晚间核心与肩颈放松训练单'), findsOneWidget);
+    expect(find.text('已完成死虫式 2 组，准备进入最后一组臀桥'), findsOneWidget);
+    expect(find.text('腰椎保持贴地，呼气收核心不憋气'), findsOneWidget);
+    expect(find.text('第 3/5 步 · 第 2 组'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('renders lessons empty hint, friendly app chips, toggle, delete, and add dialog',
+      (tester) async {
+    final emptyFake = _FakeWatchoutSettingsController();
+    await pumpWatchoutPage(tester, controller: emptyFake);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('watchout_add_lesson_btn')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    expect(find.text('吃一堑长一智（情境教训 & 红黑榜）'), findsOneWidget);
+    expect(
+      find.text('平时跟林埃随口说“这家外卖难吃下次别点”、“打开淘宝提醒改地址”或点右上角新增，都会记在这里。'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    // Populated lessons: food_blacklist, food_whitelist, scheduled reminder, experience
+    final populated = _FakeWatchoutSettingsController(
+      initial: const WatchoutDashboardSnapshot(
+        enabled: true,
+        placeMode: WatchoutPlaceMode.outing,
+        disturbMode: WatchoutDisturbMode.normal,
+        packageTriggerEnabled: true,
+        usageAccessGranted: true,
+        dailyCallCap: 3,
+        callsUsedToday: 0,
+        lessons: [
+          WatchoutLesson(
+            id: 'ls_1',
+            trigger: 'XX黄焖鸡',
+            advice: '太咸别再点',
+            category: 'food_blacklist',
+            appPackages: ['com.sankuai.meituan', 'com.sankuai.meituan.takeoutnew'],
+            enabled: true,
+          ),
+          WatchoutLesson(
+            id: 'ls_2',
+            trigger: 'YY轻食',
+            advice: '很新鲜可复购',
+            category: 'food_whitelist',
+            appPackages: ['me.ele'],
+            enabled: true,
+          ),
+          WatchoutLesson(
+            id: 'ls_3',
+            trigger: '早间签到',
+            advice: '记得领积分',
+            category: 'reminder',
+            time: '09:30',
+            enabled: false,
+          ),
+        ],
+      ),
+    );
+    await pumpWatchoutPage(tester, controller: populated);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('watchout_lesson_switch_ls_3')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    expect(find.text('外卖避雷'), findsOneWidget);
+    expect(find.text('好吃复购'), findsOneWidget);
+    expect(find.text('定时提醒'), findsOneWidget);
+    expect(find.text('美团'), findsOneWidget);
+    expect(find.text('饿了么'), findsOneWidget);
+    expect(find.text('com.sankuai.meituan'), findsNothing);
+    expect(find.text('09:30'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Toggle switch calls setLessonEnabled
+    await tester.tap(find.byKey(const ValueKey('watchout_lesson_switch_ls_1')));
+    await tester.pumpAndSettle();
+    expect(populated.setLessonEnabledCalls, [('ls_1', false)]);
+    expect(tester.takeException(), isNull);
+
+    // Delete button calls deleteLesson and updates UI
+    await tester.tap(find.byKey(const ValueKey('watchout_lesson_delete_ls_2')));
+    await tester.pumpAndSettle();
+    expect(populated.deleteLessonCalls, ['ls_2']);
+    expect(find.text('YY轻食'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Open Add Lesson dialog
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('watchout_add_lesson_btn')),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const Key('watchout_add_lesson_btn')));
+    await tester.pumpAndSettle();
+
+    // Validation catches empty trigger
+    await tester.tap(find.byKey(const ValueKey('watchout_lesson_submit_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('请填写触发场景'), findsOneWidget);
+
+    // Select '外卖避雷', fill trigger/advice/time, select '淘宝' & '美团', and submit
+    await tester.tap(find.byKey(const ValueKey('watchout_lesson_cat_foodBlacklist')));
+    await tester.enterText(
+      find.byKey(const ValueKey('watchout_lesson_trigger_input')),
+      '逛淘宝买日用品',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('watchout_lesson_advice_input')),
+      '记得核对最新收货地址',
+    );
+    await tester.tap(find.byKey(const ValueKey('watchout_lesson_app_淘宝')));
+    await tester.enterText(
+      find.byKey(const ValueKey('watchout_lesson_time_input')),
+      '20:15',
+    );
+    await tester.tap(find.byKey(const ValueKey('watchout_lesson_submit_btn')));
+    await tester.pumpAndSettle();
+
+    expect(populated.addLessonCalls, hasLength(1));
+    expect(populated.addLessonCalls.single, {
+      'trigger': '逛淘宝买日用品',
+      'advice': '记得核对最新收货地址',
+      'category': 'food_blacklist',
+      'appNames': ['淘宝'],
+      'time': '20:15',
+    });
+    expect(find.text('逛淘宝买日用品'), findsOneWidget);
+    expect(find.text('记得核对最新收货地址'), findsOneWidget);
+    expect(find.text('淘宝'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

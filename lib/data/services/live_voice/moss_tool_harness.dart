@@ -49,7 +49,11 @@ class MossToolHarness {
   final Set<String> _cancelledCallIds = <String>{};
   final Set<String> _pendingItemCreatedCallIds = <String>{};
   final Map<String, _ActiveMossTimer> _timers = <String, _ActiveMossTimer>{};
+  String? _activeWorkoutAnchor;
   bool _disposed = false;
+
+  /// 当前由 `watchout_today` / `watchout_item` 同步的进行中训练单锚点（供测试与秒表到点注入）。
+  String? get activeWorkoutAnchor => _activeWorkoutAnchor;
 
   /// 构建传给 MOSS `session.update.session.tools` 的工具清单。
   List<Map<String, dynamic>> get toolDefinitions => [
@@ -199,7 +203,49 @@ class MossToolHarness {
       _log.info('MOSS 工具 ${call.name} (${call.callId}) 已取消，丢弃结果');
       return;
     }
+    _maybeUpdateWorkoutAnchor(call.name, decodedArgs, output);
     _submitOutput(call.callId, output);
+  }
+
+  void _maybeUpdateWorkoutAnchor(
+    String toolName,
+    Map<String, dynamic> decodedArgs,
+    String result,
+  ) {
+    final subTool = decodedArgs['tool'];
+    final isWatchoutToday =
+        toolName == 'i_query' && subTool == 'watchout_today';
+    final isWatchoutItem =
+        toolName == 'i_action' && subTool == 'watchout_item';
+    if (!isWatchoutToday && !isWatchoutItem) return;
+
+    try {
+      final decoded = jsonDecode(result);
+      if (decoded is! Map) return;
+      if (decoded.containsKey('workout')) {
+        _activeWorkoutAnchor = _formatWorkoutAnchor(decoded['workout']);
+      } else if (decoded.containsKey('active_workout')) {
+        _activeWorkoutAnchor = _formatWorkoutAnchor(decoded['active_workout']);
+      }
+    } catch (_) {
+      // 忽略非 JSON 返回
+    }
+  }
+
+  static String? _formatWorkoutAnchor(Object? rawWorkout) {
+    if (rawWorkout is! Map || rawWorkout['status'] != 'active') {
+      return null;
+    }
+    final title = (rawWorkout['title'] is String &&
+            (rawWorkout['title'] as String).trim().isNotEmpty)
+        ? (rawWorkout['title'] as String).trim()
+        : '当前训练';
+    final progress = rawWorkout['progress_summary']?.toString().trim() ?? '';
+    final nextPrompt = rawWorkout['next_prompt'] is String
+        ? (rawWorkout['next_prompt'] as String).trim()
+        : '';
+    final suffix = nextPrompt.isNotEmpty ? '（$nextPrompt）' : '';
+    return '$title｜$progress$suffix';
   }
 
   void _submitOutput(String callId, String output) {
@@ -299,8 +345,13 @@ class MossToolHarness {
         if (!identical(current, entry)) return;
         _timers.remove(label);
         final reminder = cue ?? '可以放松或换边/进入下一步';
+        final anchorSuffix =
+            (_activeWorkoutAnchor != null && _activeWorkoutAnchor!.isNotEmpty)
+                ? '【当前训练单锚点：$_activeWorkoutAnchor】请自然提醒用户这一组到点休息，若本组已完成请调 i_action(watchout_item: workout_advance) 推进到下一组/下一项。'
+                : '';
         final instructions = '【系统秒表到点】「$label」（$seconds秒）计时刚刚结束。'
-            '请用你自己的自然口吻简短提醒用户时间到了（$reminder），不要念系统标签。';
+            '请用你自己的自然口吻简短提醒用户时间到了（$reminder），不要念系统标签。'
+            '$anchorSuffix';
         _sendEvent(
           'response.create',
           MossLiveProtocol.responseCreateInstructions(
@@ -377,6 +428,7 @@ class MossToolHarness {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _activeWorkoutAnchor = null;
     for (final entry in _timers.values) {
       entry.timer.cancel();
     }

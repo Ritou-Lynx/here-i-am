@@ -79,6 +79,26 @@ void main() {
     );
   });
 
+  test('MOSS 与 GPT-Live 开启个人工具时包含 workout_start 与 watchout_lesson 规则', () {
+    final enabled = sample(canDelegate: true, canUsePersonalTools: true);
+    final gpt = LiveVoicePersona.gptLiveInstructions(enabled);
+    expect(gpt, contains('workout_start'));
+    expect(gpt, contains('watchout_lesson'));
+    expect(gpt, contains('watchout_today'));
+
+    final moss = LiveVoicePersona.moss(enabled).instructions;
+    expect(moss, contains('workout_start'));
+    expect(moss, contains('workout_advance'));
+    expect(moss, contains('workout_adjust'));
+    expect(moss, contains('watchout_lesson'));
+    expect(moss, isNot(contains('交给后台')));
+
+    final disabled = sample(canDelegate: true, canUsePersonalTools: false);
+    final mossDisabled = LiveVoicePersona.moss(disabled).instructions;
+    expect(mossDisabled, isNot(contains('workout_start')));
+    expect(mossDisabled, isNot(contains('watchout_lesson')));
+  });
+
   test('不是林埃时 MOSS 不另起别名', () {
     final moss = LiveVoicePersona.moss(LiveVoiceIdentity(
       name: '别人',

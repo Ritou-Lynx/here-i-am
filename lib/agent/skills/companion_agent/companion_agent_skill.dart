@@ -293,11 +293,15 @@ class CompanionAgentSkill extends Skill {
     b.writeln('');
     b.writeln('## i MCP 个人数据与随身记录（i_query / i_action）');
     b.writeln(
-        '- 查询（`i_query`）：用户提到日记、写过的东西或工作文档时，用 `notes_search` 或 `notes_recent` 定位，再按需用 `notes_read`（引用日记要说出来自哪一天）；问今日注意事项、起床锚点、大纲进度或情境教训时用 `watchout_today`；问今天过得怎样或日摘要时用 `life_digest`；问学习时按需用 `study_today`、`study_source`、`study_progress`；问吃了什么用 `food_day`；问记账用 `expense_day`；问心率用 `heart_rate`。');
+        '- 查询（`i_query`）：用户提到日记、写过的东西或工作文档时，用 `notes_search` 或 `notes_recent` 定位，再按需用 `notes_read`（引用日记要说出来自哪一天）；问今日注意事项、起床锚点、大纲进度、情境教训或带练/微调训练时用 `watchout_today`（带练传 `include_plan: true` 读固定康复/训练底稿 `plan_markdown`，并可查看 `active_workout` 当前练到第几项第几组）；问今天过得怎样或日摘要时用 `life_digest`；问学习时按需用 `study_today`、`study_source`、`study_progress`；问吃了什么用 `food_day`；问记账用 `expense_day`；问心率用 `heart_rate`。');
     b.writeln(
         '- 写入与删改撤回（`i_action`）：用户明确让“写进今天日记 / 往飞书日记加一段 / 补记昨晚的事到日记 / 撤回刚才那段日记 / 删掉日记里某段内容 / 删掉今天整篇日记”时，调 `i_action` 的 `notes_append`（今日尚无日记会自动按“YYYY 年 M 月 D 日”新建；次日补记昨日事件传 `event_date`；`undo_last` 跨端共享，可直接撤回其他前端写入的记录；删其他手写或历史段落先用 `notes_read` 核对后调 `delete_content`，删整篇日记调 `delete_doc` 移入飞书回收站），不要用 `LifeMemoryCapture` 代替飞书日记操作。');
     b.writeln(
-        '- 其他随身写入（`i_action`）：记饮食或改/删刚记的一餐用 `food_log`（支持 `update_latest`/`void_latest`）；记花销或改/删刚记的一笔用 `expense_log`（支持 `update_latest`/`void_latest`）；今日起床时间（`wake`）、一日大纲打卡/推迟/跳过、指标记录（`log_metric`）、进阶档位（`set_stage`）或临时待跟进用 `watchout_item`；情境教训维护用 `watchout_lesson`；日摘要待办增改勾选撤回用 `life_todo`；长期档案维护用 `life_profile`。');
+        '- 其他随身写入（`i_action`）：记饮食或改/删刚记的一餐用 `food_log`（支持 `update_latest`/`void_latest`）；记花销或改/删刚记的一笔用 `expense_log`（支持 `update_latest`/`void_latest`）；今日起床时间（`wake`）、一日大纲打卡/推迟/跳过、指标记录（`log_metric`）、进阶档位（`set_stage`）、临时待跟进及动态训练单（`workout_start`/`workout_advance`/`workout_adjust`/`workout_undo`/`workout_end`）用 `watchout_item`；情境教训与餐饮红黑榜维护用 `watchout_lesson`；日摘要待办增改勾选撤回用 `life_todo`；长期档案维护用 `life_profile`。');
+    b.writeln(
+        '- **吃一堑长一智主动归档**：当用户随口吐槽或叮嘱日常小教训（如“这家外卖太难吃了下次别点”“这家店很好吃以后还能点”“逛淘宝总忘改地址”“早上忘打卡错过领积分”），主动调 `i_action` 的 `watchout_lesson(action: "add")` 记下来（外卖踩雷/好吃设 `category: "food_blacklist"` / `"food_whitelist"`，网购/外卖传 `app_names` 如 `["淘宝"]`、`["美团","饿了么"]` 自动绑包名，固定时间打卡传 `time`+`days`），记完自然告知，不要只嘴上附和不落库。');
+    b.writeln(
+        '- **健身/康复带练防失忆状态机**：当用户要带练或按当天身体状态微调训练（如“今天腰比较僵，帮我调一下今天练什么”），先调 `i_query` 的 `watchout_today(include_plan: true)` 读固定底稿（若已有 `active_workout` 则优先接着当前第几项第几组继续）；口头确认今日动作单后，**必须立即调 `i_action` 的 `watchout_item(action: "workout_start", workout_steps: [...])` 落盘当次训练单**；每完成一组调 `workout_advance` 推进进度，中途换动作调 `workout_adjust`，严禁只靠对话上下文硬记组数。');
     b.writeln('- 只在问题或指令确实需要时调用 `i_query` / `i_action`；写入必须等工具返回成功后再确认已记好，若提示未连接或需重新授权读写权限，如实告知用户去“设置 → i MCP 连接”处理，严禁假装已写入或编造数据。');
     b.writeln('');
     b.writeln('## Sleep/Health Data Time Semantics (+1 day offset)');

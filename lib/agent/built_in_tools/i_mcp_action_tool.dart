@@ -51,8 +51,8 @@ Tool buildIMcpActionTool({IMcpQueryService? service}) {
 - notes_append：飞书日记管理（严格限定在「日记/日报」目录内）——往今日日记追加段落（append；次日早上补记昨晚/前一天发生的事仍写入今日日记并传 event_date 为昨天 YYYY-MM-DD）、跨端撤回最近追加的最后一段（undo_last，共享账本支持撤回任意前端写入的记录）、删除日记内指定的其他段落/小节/短语（delete_content，传 target_text 或 block_id）、将整篇日记移入飞书回收站（delete_doc），或查看今日追加记录（list_today）。
 - life_todo：查看、新增（add）、修改（edit）、完成（done）、放弃（drop）、重开（reopen）或撤回上一步（undo_last）日摘要待办。
 - life_profile：维护长期档案（get/set/pin/remove）。
-- watchout_item：记录今日起床锚点（wake）、一日大纲打卡/推迟/重开/跳过（done/snooze/reopen/skip）、记录每日追踪指标数值或累加次数（log_metric）、手动升降训练阶段档位（set_stage）、临时待跟进事项新增/修改/删除/撤回上一步（add/update/delete/undo_last），以及安静模式切换（set_mode）。
-- watchout_lesson：情境教训（如网购提醒核对地址、洗手后提醒补霜）的新增/修改/删除/撤回与通话简报设置。
+- watchout_item：记录今日起床锚点（wake）、一日大纲打卡/推迟/重开/跳过（done/snooze/reopen/skip）、记录每日追踪指标数值或累加次数（log_metric）、手动升降训练阶段档位（set_stage）、临时待跟进事项新增/修改/删除/撤回上一步（add/update/delete/undo_last）、安静模式切换（set_mode），以及动态训练单状态机——workout_start（开练前将确认的当次训练单落盘，含 title/focus_note/workout_steps/outline_item_id）、workout_advance（每做完一组推进指针，全部完成自动打卡关联大纲项）、workout_adjust（中途换退阶动作或加动作）、workout_undo、workout_end。
+- watchout_lesson：情境教训与避雷/复购经验的新增/修改/删除/撤回（add/update/delete/undo_last）与通话简报设置；支持 category（reminder 情境/定时提醒、food_blacklist 外卖餐饮避雷黑榜、food_whitelist 好吃复购红榜、experience 生活经验）与 app_names（直接传 ["淘宝"]、["美团","饿了么"] 等中文名即可自动绑定 Android 包名，或传 time+days 设每日/工作日定时提醒）。
 
 若用户说记错了、改一下或撤回刚才那条，优先使用对应工具的修改/作废/undo_last 动作，不要重复新增。''',
     parameters: {

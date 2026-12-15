@@ -635,11 +635,39 @@ class WatchoutTempItemSnapshot {
       };
 }
 
+const Map<String, String> kWatchoutPackageLabels = {
+  'com.taobao.taobao': '淘宝',
+  'com.tmall.wireless': '天猫',
+  'com.sankuai.meituan': '美团',
+  'com.sankuai.meituan.takeoutnew': '美团',
+  'me.ele': '饿了么',
+  'com.jingdong.app.mall': '京东',
+  'com.xunmeng.pinduoduo': '拼多多',
+  'com.wudaokou.hippo': '盒马',
+  'com.yaya.zone': '叮咚买菜',
+  'cn.samsclub.app': '山姆',
+  'com.dianping.v1': '大众点评',
+  'com.eg.android.AlipayGphone': '支付宝',
+  'com.tencent.mm': '微信',
+  'com.ss.android.lark': '飞书',
+  'com.xingin.xhs': '小红书',
+};
+
+/// Maps a known Android [packageName] to a concise Chinese app name for UI
+/// chips, falling back to the raw package ID when unmapped.
+String watchoutFriendlyAppLabel(String packageName) {
+  final trimmed = packageName.trim();
+  return kWatchoutPackageLabels[trimmed] ?? trimmed;
+}
+
+typedef WatchoutLesson = WatchoutLessonSnapshot;
+
 class WatchoutLessonSnapshot {
   const WatchoutLessonSnapshot({
     required this.id,
     required this.trigger,
     required this.advice,
+    this.category = 'reminder',
     this.appPackages = const [],
     this.cooldownMinutes = kWatchoutDefaultLessonCooldownMinutes,
     this.time,
@@ -652,6 +680,7 @@ class WatchoutLessonSnapshot {
   final String id;
   final String trigger;
   final String advice;
+  final String category;
   final List<String> appPackages;
   final int cooldownMinutes;
   final String? time;
@@ -659,6 +688,26 @@ class WatchoutLessonSnapshot {
   final List<String>? days;
   final bool appliesToday;
   final bool enabled;
+
+  String get categoryLabel => switch (category) {
+        'food_blacklist' => '外卖避雷',
+        'food_whitelist' => '好吃复购',
+        'experience' => '生活经验',
+        _ => (time != null && time!.isNotEmpty) ? '定时提醒' : '情境提醒',
+      };
+
+  /// Deduplicated user-friendly app names mapped from [appPackages].
+  List<String> get friendlyAppLabels {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final pkg in appPackages) {
+      final label = watchoutFriendlyAppLabel(pkg);
+      if (label.isNotEmpty && seen.add(label)) {
+        out.add(label);
+      }
+    }
+    return out;
+  }
 
   bool appliesOnDiaryDate(String diaryDate, {required bool snapshotIsToday}) {
     if (!enabled) return false;
@@ -676,6 +725,7 @@ class WatchoutLessonSnapshot {
       id: json['id']?.toString() ?? '',
       trigger: json['trigger']?.toString() ?? '',
       advice: json['advice']?.toString() ?? '',
+      category: _nullableString(json['category']) ?? 'reminder',
       appPackages: _stringList(json['app_packages']),
       cooldownMinutes: cooldownMinutes,
       time: _nullableString(json['time']),
@@ -692,6 +742,7 @@ class WatchoutLessonSnapshot {
         'id': id,
         'trigger': trigger,
         'advice': advice,
+        'category': category,
         'app_packages': appPackages,
         'cooldown_minutes': cooldownMinutes,
         if (time != null) 'time': time,
@@ -699,6 +750,66 @@ class WatchoutLessonSnapshot {
         if (days != null) 'days': days,
         'applies_today': appliesToday,
         'enabled': enabled,
+      };
+}
+
+class WatchoutActiveWorkout {
+  const WatchoutActiveWorkout({
+    required this.sessionId,
+    required this.title,
+    this.focusNote,
+    this.progressSummary = '',
+    this.nextPrompt,
+    this.totalSteps = 0,
+    this.completedSteps = 0,
+    this.currentStepIndex = 0,
+    this.currentSet = 0,
+  });
+
+  final String sessionId;
+  final String title;
+  final String? focusNote;
+  final String progressSummary;
+  final String? nextPrompt;
+  final int totalSteps;
+  final int completedSteps;
+  final int currentStepIndex;
+  final int currentSet;
+
+  static WatchoutActiveWorkout? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final map =
+        raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+    final sessionId = _nullableString(map['session_id']) ?? '';
+    final title = _nullableString(map['title']) ?? '';
+    if (sessionId.isEmpty && title.isEmpty) return null;
+    return WatchoutActiveWorkout.fromJson(map);
+  }
+
+  factory WatchoutActiveWorkout.fromJson(Map<String, dynamic> json) {
+    return WatchoutActiveWorkout(
+      sessionId: _nullableString(json['session_id']) ?? '',
+      title: _nullableString(json['title']) ?? '',
+      focusNote: _nullableString(json['focus_note']),
+      progressSummary: _nullableString(json['progress_summary']) ?? '',
+      nextPrompt: _nullableString(json['next_prompt']),
+      totalSteps: _nonNegativeInt(json['total_steps'], 0),
+      completedSteps: _nonNegativeInt(json['completed_steps'], 0),
+      currentStepIndex: _nonNegativeInt(json['current_step_index'], 0),
+      currentSet: _nonNegativeInt(json['current_set'], 0),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'session_id': sessionId,
+        'title': title,
+        if (focusNote != null) 'focus_note': focusNote,
+        'progress_summary': progressSummary,
+        if (nextPrompt != null) 'next_prompt': nextPrompt,
+        'total_steps': totalSteps,
+        'completed_steps': completedSteps,
+        'current_step_index': currentStepIndex,
+        'current_set': currentSet,
       };
 }
 
@@ -719,6 +830,7 @@ class WatchoutTodaySnapshot {
     this.items = const [],
     this.caps = const WatchoutCapsSnapshot(),
     this.activeLessons = const [],
+    this.activeWorkout,
   });
 
   final String date;
@@ -736,11 +848,14 @@ class WatchoutTodaySnapshot {
   final List<WatchoutTempItemSnapshot> items;
   final WatchoutCapsSnapshot caps;
   final List<WatchoutLessonSnapshot> activeLessons;
+  final WatchoutActiveWorkout? activeWorkout;
 
   WatchoutTodaySnapshot copyWith({
     WatchoutModeSnapshot? mode,
     List<WatchoutOutlineItemSnapshot>? outlineItems,
     List<WatchoutTempItemSnapshot>? items,
+    WatchoutActiveWorkout? activeWorkout,
+    bool clearActiveWorkout = false,
   }) {
     return WatchoutTodaySnapshot(
       date: date,
@@ -758,6 +873,8 @@ class WatchoutTodaySnapshot {
       items: items ?? this.items,
       caps: caps,
       activeLessons: activeLessons,
+      activeWorkout:
+          clearActiveWorkout ? null : (activeWorkout ?? this.activeWorkout),
     );
   }
 
@@ -799,6 +916,7 @@ class WatchoutTodaySnapshot {
         json['active_lessons'],
         WatchoutLessonSnapshot.fromJson,
       ),
+      activeWorkout: WatchoutActiveWorkout.tryFromJson(json['active_workout']),
     );
   }
 
@@ -821,6 +939,7 @@ class WatchoutTodaySnapshot {
         'items': items.map((e) => e.toJson()).toList(),
         'caps': caps.toJson(),
         'active_lessons': activeLessons.map((e) => e.toJson()).toList(),
+        if (activeWorkout != null) 'active_workout': activeWorkout!.toJson(),
       };
 }
 

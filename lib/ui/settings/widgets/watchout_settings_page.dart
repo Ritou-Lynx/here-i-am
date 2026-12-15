@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:memex/data/services/watchout/watchout_contracts.dart';
+import 'package:memex/data/services/watchout/watchout_models.dart';
 import 'package:memex/ui/core/themes/spring_rain_ui_tokens.dart';
 
 /// Settings and today's dashboard page for the Watch-out companion reminder
@@ -101,7 +102,7 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
   }
 
   Future<void> _mutate(
-    Future<void> Function(WatchoutSettingsController controller) action, {
+    Future<dynamic> Function(WatchoutSettingsController controller) action, {
     bool isSync = false,
   }) async {
     final controller = _controller;
@@ -111,13 +112,18 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
       if (isSync) _syncing = true;
     });
     try {
-      await action(controller);
+      final result = await action(controller);
       final updated = await controller.loadSnapshot();
       if (!mounted) return;
       setState(() {
         _snapshot = updated;
         _error = null;
       });
+      if (result == false) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('操作未能同步到 i MCP，请检查连接后重试')),
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -196,6 +202,10 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
             SizedBox(height: tokens.space12),
           ],
           _buildMasterSwitchCard(tokens, snapshot),
+          if (snapshot.activeWorkout != null) ...[
+            SizedBox(height: tokens.space12),
+            _buildActiveWorkoutCard(tokens, snapshot.activeWorkout!),
+          ],
           SizedBox(height: tokens.space12),
           _buildPlaceModeCard(tokens, snapshot),
           SizedBox(height: tokens.space12),
@@ -204,6 +214,8 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
           _buildPackageTriggerCard(tokens, controller, snapshot),
           SizedBox(height: tokens.space12),
           _buildOutlineCard(tokens, snapshot),
+          SizedBox(height: tokens.space12),
+          _buildLessonsCard(tokens, controller),
           SizedBox(height: tokens.space12),
           _buildRecentLogsCard(tokens, snapshot),
         ],
@@ -336,6 +348,145 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildActiveWorkoutCard(
+    SpringRainUiTokens tokens,
+    WatchoutActiveWorkout workout,
+  ) {
+    final badges = <String>[
+      if (workout.totalSteps > 0)
+        '第 ${workout.completedSteps}/${workout.totalSteps} 步',
+      if (workout.currentSet > 0) '第 ${workout.currentSet} 组',
+    ];
+    final badgeText = badges.join(' · ');
+    final summary = workout.progressSummary.trim().isNotEmpty
+        ? workout.progressSummary.trim()
+        : (workout.totalSteps > 0
+            ? '已完成 ${workout.completedSteps} / ${workout.totalSteps} 步'
+            : '训练进行中');
+    final focusNote = workout.focusNote?.trim();
+    final nextPrompt = workout.nextPrompt?.trim();
+
+    return Card(
+      key: const ValueKey('watchout_active_workout_card'),
+      color: tokens.surfaceRaised,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.radius18),
+        side: BorderSide(color: tokens.accent.withValues(alpha: 0.35)),
+      ),
+      child: Padding(
+        padding: EdgeInsets.all(tokens.space16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: EdgeInsets.all(tokens.space6),
+                  decoration: BoxDecoration(
+                    color: tokens.accentSoft,
+                    borderRadius: BorderRadius.circular(tokens.radius10),
+                  ),
+                  child: Icon(
+                    Icons.fitness_center_rounded,
+                    size: 18,
+                    color: tokens.accent,
+                  ),
+                ),
+                SizedBox(width: tokens.space8),
+                Expanded(
+                  child: Text(
+                    '进行中训练单',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: tokens.accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+                if (badgeText.isNotEmpty) ...[
+                  SizedBox(width: tokens.space8),
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: tokens.space8,
+                      vertical: tokens.space2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.accentSoft,
+                      borderRadius: BorderRadius.circular(tokens.radiusPill),
+                    ),
+                    child: Text(
+                      badgeText,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: tokens.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            SizedBox(height: tokens.space12),
+            Text(
+              workout.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+            SizedBox(height: tokens.space6),
+            Text(
+              summary,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+            ),
+            if (focusNote != null && focusNote.isNotEmpty) ...[
+              SizedBox(height: tokens.space12),
+              Container(
+                width: double.infinity,
+                padding: EdgeInsets.all(tokens.space12),
+                decoration: BoxDecoration(
+                  color: tokens.goldSoft,
+                  borderRadius: BorderRadius.circular(tokens.radius10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.tips_and_updates_outlined,
+                      size: 16,
+                      color: tokens.warning,
+                    ),
+                    SizedBox(width: tokens.space8),
+                    Expanded(
+                      child: Text(
+                        focusNote,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: tokens.textPrimary,
+                            ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (nextPrompt != null && nextPrompt.isNotEmpty) ...[
+              SizedBox(height: tokens.space8),
+              Text(
+                '下一步：$nextPrompt',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: tokens.textSecondary,
+                    ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -683,6 +834,202 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
     );
   }
 
+  Future<void> _openAddLessonDialog(
+    WatchoutSettingsController controller,
+  ) async {
+    if (_busy) return;
+    final added = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => _AddWatchoutLessonDialog(
+        controller: controller,
+        tokens: dialogContext.springRainUi,
+      ),
+    );
+    if (added == true && mounted) {
+      await _loadSnapshot(silent: true);
+    }
+  }
+
+  Widget _buildLessonsCard(
+    SpringRainUiTokens tokens,
+    WatchoutSettingsController controller,
+  ) {
+    final lessons = controller.lessons;
+    return _SectionCard(
+      cardKey: const ValueKey('watchout_lessons_card'),
+      tokens: tokens,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: tokens.space8,
+                runSpacing: tokens.space4,
+                children: [
+                  Text(
+                    '吃一堑长一智（情境教训 & 红黑榜）',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  Container(
+                    key: const ValueKey('watchout_lessons_count_badge'),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: tokens.space8,
+                      vertical: tokens.space2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceMuted,
+                      borderRadius: BorderRadius.circular(tokens.radiusPill),
+                    ),
+                    child: Text(
+                      '${lessons.length}',
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: tokens.textSecondary,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(width: tokens.space8),
+            TextButton.icon(
+              key: const Key('watchout_add_lesson_btn'),
+              onPressed:
+                  _busy ? null : () => _openAddLessonDialog(controller),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('新增'),
+            ),
+          ],
+        ),
+        SizedBox(height: tokens.space12),
+        if (lessons.isEmpty)
+          Text(
+            '平时跟林埃随口说“这家外卖难吃下次别点”、“打开淘宝提醒改地址”或点右上角新增，都会记在这里。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+          )
+        else
+          for (var i = 0; i < lessons.length; i++) ...[
+            if (i > 0) const Divider(height: 16),
+            _buildLessonRow(tokens, lessons[i]),
+          ],
+      ],
+    );
+  }
+
+  Widget _buildLessonRow(SpringRainUiTokens tokens, WatchoutLesson lesson) {
+    final (Color tagFg, Color tagBg) = switch (lesson.category) {
+      'food_blacklist' => (tokens.error, tokens.errorSoft),
+      'food_whitelist' => (tokens.success, tokens.successSoft),
+      'experience' => (tokens.info, tokens.infoSoft),
+      _ => (lesson.time != null && lesson.time!.isNotEmpty)
+          ? (tokens.warning, tokens.warningSoft)
+          : (tokens.accent, tokens.accentSoft),
+    };
+    final appLabels = lesson.friendlyAppLabels;
+    final scheduledTime = lesson.resolvedTime ?? lesson.time;
+    final hasTime = scheduledTime != null && scheduledTime.trim().isNotEmpty;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: tokens.space6,
+                runSpacing: tokens.space4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: tokens.space8,
+                      vertical: tokens.space2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tagBg,
+                      borderRadius: BorderRadius.circular(tokens.radiusPill),
+                    ),
+                    child: Text(
+                      lesson.categoryLabel,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: tagFg,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                  if (hasTime)
+                    _LessonMetaChip(
+                      icon: Icons.schedule_rounded,
+                      label: scheduledTime.trim(),
+                      tokens: tokens,
+                    ),
+                  for (final appLabel in appLabels)
+                    _LessonMetaChip(
+                      icon: Icons.apps_rounded,
+                      label: appLabel,
+                      tokens: tokens,
+                    ),
+                ],
+              ),
+              SizedBox(height: tokens.space6),
+              Text(
+                lesson.trigger,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: lesson.enabled
+                          ? tokens.textPrimary
+                          : tokens.textTertiary,
+                    ),
+              ),
+              SizedBox(height: tokens.space2),
+              Text(
+                lesson.advice,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: lesson.enabled
+                          ? tokens.textSecondary
+                          : tokens.textTertiary,
+                    ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(width: tokens.space8),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Switch(
+              key: ValueKey('watchout_lesson_switch_${lesson.id}'),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              value: lesson.enabled,
+              onChanged: _busy
+                  ? null
+                  : (v) => _mutate((c) => c.setLessonEnabled(lesson.id, v)),
+            ),
+            IconButton(
+              key: ValueKey('watchout_lesson_delete_${lesson.id}'),
+              tooltip: '删除',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              padding: EdgeInsets.zero,
+              onPressed: _busy
+                  ? null
+                  : () => _mutate((c) => c.deleteLesson(lesson.id)),
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                size: 20,
+                color: tokens.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _buildRecentLogsCard(
     SpringRainUiTokens tokens,
     WatchoutDashboardSnapshot snapshot,
@@ -796,16 +1143,19 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
 
 class _SectionCard extends StatelessWidget {
   const _SectionCard({
+    this.cardKey,
     required this.tokens,
     required this.children,
   });
 
+  final Key? cardKey;
   final SpringRainUiTokens tokens;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     return Card(
+      key: cardKey,
       child: Padding(
         padding: EdgeInsets.all(tokens.space16),
         child: Column(
@@ -813,6 +1163,287 @@ class _SectionCard extends StatelessWidget {
           children: children,
         ),
       ),
+    );
+  }
+}
+
+class _LessonMetaChip extends StatelessWidget {
+  const _LessonMetaChip({
+    required this.icon,
+    required this.label,
+    required this.tokens,
+  });
+
+  final IconData icon;
+  final String label;
+  final SpringRainUiTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: tokens.space6,
+        vertical: tokens.space2,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.surfaceMuted,
+        borderRadius: BorderRadius.circular(tokens.radius6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: tokens.textSecondary),
+          SizedBox(width: tokens.space4),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _LessonDraftKind {
+  reminder('reminder', '情境提醒'),
+  foodBlacklist('food_blacklist', '外卖避雷'),
+  foodWhitelist('food_whitelist', '好吃复购'),
+  scheduled('reminder', '定时提醒');
+
+  const _LessonDraftKind(this.categoryValue, this.label);
+  final String categoryValue;
+  final String label;
+}
+
+class _AddWatchoutLessonDialog extends StatefulWidget {
+  const _AddWatchoutLessonDialog({
+    required this.controller,
+    required this.tokens,
+  });
+
+  final WatchoutSettingsController controller;
+  final SpringRainUiTokens tokens;
+
+  @override
+  State<_AddWatchoutLessonDialog> createState() =>
+      _AddWatchoutLessonDialogState();
+}
+
+class _AddWatchoutLessonDialogState extends State<_AddWatchoutLessonDialog> {
+  static const List<String> _commonApps = ['淘宝', '美团', '饿了么', '京东', '拼多多'];
+  static final RegExp _hhmmRe = RegExp(r'^([01]\d|2[0-3]):([0-5]\d)$');
+  static final RegExp _singleHourHhmmRe = RegExp(r'^(\d):([0-5]\d)$');
+
+  final _triggerController = TextEditingController();
+  final _adviceController = TextEditingController();
+  final _timeController = TextEditingController();
+  final Set<String> _selectedApps = {};
+  _LessonDraftKind _selectedKind = _LessonDraftKind.reminder;
+  bool _submitting = false;
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _triggerController.dispose();
+    _adviceController.dispose();
+    _timeController.dispose();
+    super.dispose();
+  }
+
+  String _normalizeTime(String raw) {
+    final trimmed = raw.trim();
+    final shortMatch = _singleHourHhmmRe.firstMatch(trimmed);
+    if (shortMatch != null) {
+      return '0${shortMatch.group(1)}:${shortMatch.group(2)}';
+    }
+    return trimmed;
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final trigger = _triggerController.text.trim();
+    final advice = _adviceController.text.trim();
+    final normalizedTime = _normalizeTime(_timeController.text);
+
+    if (trigger.isEmpty) {
+      setState(() => _errorText = '请填写触发场景');
+      return;
+    }
+    if (advice.isEmpty) {
+      setState(() => _errorText = '请填写提醒内容');
+      return;
+    }
+    if (_selectedKind == _LessonDraftKind.scheduled && normalizedTime.isEmpty) {
+      setState(() => _errorText = '定时提醒请填写 HH:MM 时间');
+      return;
+    }
+    if (normalizedTime.isNotEmpty && !_hhmmRe.hasMatch(normalizedTime)) {
+      setState(() => _errorText = '定时格式请使用 HH:MM（如 09:30）');
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _errorText = null;
+    });
+
+    try {
+      final ok = await widget.controller.addLesson(
+        trigger: trigger,
+        advice: advice,
+        category: _selectedKind.categoryValue,
+        appNames: _selectedApps.toList(growable: false),
+        time: normalizedTime.isEmpty ? null : normalizedTime,
+      );
+      if (!mounted) return;
+      if (ok) {
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {
+          _submitting = false;
+          _errorText = '保存失败，请确认 i MCP 已连接';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _errorText = '保存失败：$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    return AlertDialog(
+      backgroundColor: tokens.surfaceRaised,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: tokens.space16,
+        vertical: tokens.space24,
+      ),
+      title: const Text('新增情境教训 / 红黑榜'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: tokens.space8,
+              runSpacing: tokens.space6,
+              children: [
+                for (final kind in _LessonDraftKind.values)
+                  ChoiceChip(
+                    key: ValueKey('watchout_lesson_cat_${kind.name}'),
+                    label: Text(kind.label),
+                    selected: _selectedKind == kind,
+                    onSelected: _submitting
+                        ? null
+                        : (_) => setState(() => _selectedKind = kind),
+                  ),
+              ],
+            ),
+            SizedBox(height: tokens.space12),
+            TextField(
+              key: const ValueKey('watchout_lesson_trigger_input'),
+              controller: _triggerController,
+              enabled: !_submitting,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(
+                labelText: '触发场景',
+                hintText: '触发场景（如：点外卖 / XX黄焖鸡 / 逛淘宝）',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            SizedBox(height: tokens.space12),
+            TextField(
+              key: const ValueKey('watchout_lesson_advice_input'),
+              controller: _adviceController,
+              enabled: !_submitting,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: '提醒内容',
+                hintText: '提醒内容（如：太咸别再点 / 核对收货地址）',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            SizedBox(height: tokens.space12),
+            Text(
+              '关联应用白名单（可选）',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+            ),
+            SizedBox(height: tokens.space6),
+            Wrap(
+              spacing: tokens.space8,
+              runSpacing: tokens.space6,
+              children: [
+                for (final app in _commonApps)
+                  FilterChip(
+                    key: ValueKey('watchout_lesson_app_$app'),
+                    label: Text(app),
+                    selected: _selectedApps.contains(app),
+                    onSelected: _submitting
+                        ? null
+                        : (selected) {
+                            setState(() {
+                              if (selected) {
+                                _selectedApps.add(app);
+                              } else {
+                                _selectedApps.remove(app);
+                              }
+                            });
+                          },
+                  ),
+              ],
+            ),
+            SizedBox(height: tokens.space12),
+            TextField(
+              key: const ValueKey('watchout_lesson_time_input'),
+              controller: _timeController,
+              enabled: !_submitting,
+              keyboardType: TextInputType.datetime,
+              decoration: const InputDecoration(
+                labelText: '定时 HH:MM（可选）',
+                hintText: '例如 09:30',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            if (_errorText != null) ...[
+              SizedBox(height: tokens.space12),
+              Text(
+                _errorText!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: tokens.error,
+                    ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('watchout_lesson_submit_btn'),
+          onPressed: _submitting ? null : _submit,
+          child: _submitting
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('保存'),
+        ),
+      ],
     );
   }
 }
