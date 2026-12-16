@@ -3,6 +3,7 @@
 - `gpt_live_call.dart` 三方合并干净：StepAudio 路由、Android `audio_route` 耳机修复、`ensurePersisted` 写库三者并存。安装脚本采纳 WIP 的 release 构建并保留 `am start`（不碰自动旋转）；release 签名沿用本机 debug.keystore 材料，覆盖安装兼容。
 - 验证：WIP 路径 analyze 无新增问题（4 项既有基线问题在未改动文件：2 deprecated info + 2 visible_for_testing warning）；Dart 216 项全过（gpt_live / live_voice / sync / 通话页 / 播放设置 / 守护）。主目录工作区原样保留未触碰。
 - 已按用户授权构建 hereIAmV3 **release** 覆盖安装到手机（RFCWC01PBKK，313MB）并 `am start` 冷启动正常（进程存活、无崩溃日志、自动旋转保持关闭）；APK SHA-256 `2da0105509fac29c7891f7710463dad3a8a6477ef98f16ca30efa42dd0c04c2c`。至此手机包含全部已提交修复 + StepAudio 等 WIP 收尾内容；真机插拔耳机、MOSS 稳定性与阶跃通话属 L3 待实测。
+- 已按用户授权合入 `v3-lab`：远端快进 `42000572 → 927a331b`（watchout M2/M2.5 + MOSS 防误挂断/转写 + 日志/JNI + 耳机插拔路由 + StepAudio 收尾），CI 随 push 自动复验。
 
 ---
 
