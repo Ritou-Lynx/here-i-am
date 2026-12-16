@@ -2,6 +2,7 @@
 - 背景：MOSS/watchout 修复与通话中耳机插拔修复分别在两条任务分支开发，手机上的 watchout-m2 包缺耳机修复。以 `codex/watchout-m2-20261213`（f49b163b）为底合入 `codex/headset-route-20261216`（dd27799b），两者同基线 `origin/v3-lab`（42000572）；`codex/watchout-coach-plan-20261213` 已完全包含于 watchout-m2。
 - 冲突 3 处已解：`gpt_live_call.dart` 同时保留「挂断/断线先 `ensurePersisted()` 写库」与「Android 扬声器走 `audio_route` 通道 + `setCallActive` 钩子」；DEVLOG 与项目当前态保留双方记录。安装脚本自动合并为 debug + `am start`（不碰自动旋转）。
 - 验证：相关路径 analyze 无问题；Dart 162 项全过（gpt_live / live_voice / watchout / file_logger / 通话页 / 看护设置面板 / 守护测试）；Kotlin `CallAudioRoutePolicyTest` 7/7。真机插拔与 MOSS 稳定性属 L3，待实测。
+- 已按用户授权构建 hereIAmV3 debug 覆盖安装到手机（RFCWC01PBKK）并 `am start` 冷启动正常（进程存活）；APK SHA-256 `30b865fdceeb96a207b6a7f468896b6402bb34dbf659bc6299532cc72f295255`。此前另一分支装机用 monkey 又把自动旋转打开，本次已手动恢复关闭并验证 `am start` 不再触碰该设置。
 - 主目录未提交 WIP（StepAudio provider、同步 Isolate 优化、语音设置 UI 等）是比本整合更新的增量，未纳入本次合并，主目录未触碰。未合入 `v3-lab`。
 
 ---
