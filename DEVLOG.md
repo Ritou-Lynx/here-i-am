@@ -5,6 +5,7 @@
 - 验证：Kotlin 单测 7/7 过（`testHereIAmV3DebugUnitTest`，含主源码编译）；改动 Dart 路径 analyze 无问题；`gpt_live` + `live_voice` + 通话页 96 例全过；守护测试过。真机插拔属 L3，待用户实测。
 - 已按用户授权 commit 并 push（`54bbb4c2`），hereIAmV3 debug 覆盖安装到手机（RFCWC01PBKK）并冷启动正常；APK SHA-256 `c63e51c10a94c744fb0849fd9210bf71b043a22b2499237de58d6ce5d3ff9cab`。此包基于 `origin/v3-lab`（42000572）加本修复，比手机上旧包新得多。
 - 基线 `origin/v3-lab`（42000572），独立 worktree 开发，未合入；主目录进行中的 watchout 改动未触碰。
+- 顺带修安装脚本：`install_hereiam_v3.ps1` 原用 `adb shell monkey` 拉起应用，monkey 退出时无条件 `thawRotation` 会把系统自动旋转开关打开（每次装机后手机自动旋转被开启的根因）；改用 `am start -n` 直接启动 MainActivity，不碰旋转设置。
 
 ---
 
