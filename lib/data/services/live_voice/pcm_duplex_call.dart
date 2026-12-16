@@ -32,6 +32,7 @@ class PcmDuplexCall {
     required this.onRemoteClose,
     this.voiceName,
     this.mossVoice = MossLiveVoice.serverDefault,
+    this.onActivity,
     this.player,
     this.recorder,
   }) {
@@ -58,12 +59,14 @@ class PcmDuplexCall {
   final void Function() onLive;
   final void Function(String message) onFailed;
   final void Function() onRemoteClose;
+  final void Function({required bool fromUser})? onActivity;
   final PcmChunkPlayer? player;
   final AudioRecorder? recorder;
 
   static const _audioRoute = MethodChannel('com.memexlab.memex/audio_route');
   static const _connectTimeout = Duration(seconds: 10);
   static const _readyTimeout = Duration(seconds: 15);
+  static const _wsPingInterval = Duration(seconds: 20);
   final _log = getLogger('PcmDuplexCall');
 
   WebSocketChannel? _channel;
@@ -83,6 +86,10 @@ class PcmDuplexCall {
   var _missingContexts = 0;
   var _userTurnOpen = false;
   var _modelTurnOpen = false;
+  var _modelTurnTranscriptSeen = false;
+  var _lastUserActivityMs = -10000;
+  var _lastModelActivityMs = -10000;
+  var _mossNoisyEvents = 0;
   var _muted = false;
   var _speakerOn = true;
   var _closed = false;
@@ -124,6 +131,21 @@ class PcmDuplexCall {
   var _geminiNotices = 0;
 
   bool get muted => _muted;
+  bool get hasActiveToolWork => _mossTools?.hasActiveWork ?? false;
+
+  void _notifyActivity({required bool fromUser}) {
+    final cb = onActivity;
+    if (cb == null || !_live || _closed) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (fromUser) {
+      if (nowMs - _lastUserActivityMs < 3000) return;
+      _lastUserActivityMs = nowMs;
+    } else {
+      if (nowMs - _lastModelActivityMs < 3000) return;
+      _lastModelActivityMs = nowMs;
+    }
+    cb(fromUser: fromUser);
+  }
 
   Future<void> start() async {
     if (provider == LiveVoiceProvider.gptLive) {
@@ -154,11 +176,13 @@ class PcmDuplexCall {
         ? IOWebSocketChannel.connect(
             GeminiLiveProtocol.endpoint(apiKey),
             connectTimeout: _connectTimeout,
+            pingInterval: _wsPingInterval,
           )
         : IOWebSocketChannel.connect(
             MossLiveProtocol.endpoint(),
             headers: MossLiveProtocol.headers(apiKey),
             connectTimeout: _connectTimeout,
+            pingInterval: _wsPingInterval,
           );
     _channel = channel;
     // 握手没完成时发出去的消息只会一直缓存在库里，超时也看不出所以然。
@@ -325,6 +349,9 @@ class PcmDuplexCall {
     _micBytes += chunk.length;
     final peak = _pcmPeak(chunk);
     if (peak < 200) _micSilent++;
+    if (!_muted && peak >= 1200) {
+      _notifyActivity(fromUser: true);
+    }
     if (_micChunks <= 3 || _micChunks % 50 == 0) {
       _log.info('麦克风 第 $_micChunks 块 ${chunk.length}B 峰值=$peak'
           '，累计 $_micBytes 字节，静音块 $_micSilent'
@@ -422,6 +449,7 @@ class PcmDuplexCall {
     for (final audio in event.audio) {
       _liveAudioChunks++;
       _liveAudioBytes += audio.pcm.length;
+      _notifyActivity(fromUser: false);
       if (_liveAudioChunks <= 8) {
         _log.info('Gemini 音频 #$_liveAudioChunks ${audio.pcm.length}B '
             '@${audio.sampleRate}Hz');
@@ -441,33 +469,103 @@ class PcmDuplexCall {
       }
       return;
     }
-    if (_mossActions++ < 40) {
-      _log.info('MOSS 事件 ${event.action}'
-          '${event.error == null ? '' : ' 报错=${event.error}'}');
+    _mossActions++;
+    final isNoisyEvent = event.audioContextEvent ||
+        event.action.endsWith('.updated') ||
+        event.action.endsWith('.delta');
+    if (!isNoisyEvent || _mossNoisyEvents++ < 10) {
+      final detail = [
+        if (event.error != null) '报错=${event.error}',
+        if (event.closeReason != null) '原因=${event.closeReason}',
+        if (event.text != null && !isNoisyEvent) '字数=${event.text!.length}',
+      ].join(' ');
+      _log.info('MOSS 事件 #$_mossActions ${event.action}'
+          '${detail.isEmpty ? '' : ' $detail'}');
     }
     if (_mossHandshake.handle(event)) return;
-    if (_mossTools?.handleEvent(event) ?? false) return;
+    if (event.error != null || event.action == 'error') {
+      final errText = event.error ?? _snippet(raw);
+      if (!_live || MossLiveServerEvent.isFatalMidCallError(errText)) {
+        _failReady(GptLiveException(
+          'moss',
+          'MOSS 在通话时拒绝了请求：$errText',
+        ));
+      } else {
+        _log.warning('MOSS 通话中收到非致命错误（保持连接）：$errText');
+      }
+      return;
+    }
+    if (event.paused || event.resumed) {
+      _log.info('MOSS 会话状态切换：${event.action}');
+      return;
+    }
+    if (event.isResponseDone) {
+      if (!_modelTurnTranscriptSeen && event.responseFallbackText != null) {
+        _userTurnOpen = false;
+        _emitTranscript(
+          fromUser: false,
+          text: event.responseFallbackText!,
+          replace: true,
+        );
+      }
+      _modelTurnOpen = false;
+      _modelTurnTranscriptSeen = false;
+    }
+    if (_mossTools?.handleEvent(event) ?? false) {
+      _notifyActivity(fromUser: false);
+      return;
+    }
+    if (event.action == 'input.speech.started' ||
+        event.action == 'input_audio_buffer.speech_started') {
+      _userTurnOpen = false;
+      _modelTurnOpen = false;
+      _notifyActivity(fromUser: true);
+      return;
+    }
+    if (event.action == 'input.speech.stopped' ||
+        event.action == 'input_audio_buffer.speech_stopped') {
+      _userTurnOpen = false;
+      return;
+    }
     if (event.inputTranscript && event.text != null) {
-      _emitTranscript(fromUser: true, text: event.text!, replace: true);
+      _modelTurnOpen = false;
+      _emitTranscript(
+        fromUser: true,
+        text: event.text!,
+        replace: !event.isTranscriptDelta,
+      );
+      if (event.isTranscriptFinal) {
+        _userTurnOpen = false;
+      }
     } else if (event.outputTranscript && event.text != null) {
-      _emitTranscript(fromUser: false, text: event.text!, replace: true);
+      _userTurnOpen = false;
+      _modelTurnTranscriptSeen = true;
+      _emitTranscript(
+        fromUser: false,
+        text: event.text!,
+        replace: !event.isTranscriptDelta,
+      );
+      if (event.isTranscriptFinal) {
+        _modelTurnOpen = false;
+      }
     } else if (event.audioContextEvent) {
       final context = event.audioContext;
       if (context == null) {
-        // 缺 run/turn/chunk id 的回执会被上游判成 invalid_public_request，
-        // 宁可不回；日志里留一条，看上游是不是换了字段。
         if (_emptyContexts++ < 3) {
           _log.warning('MOSS 音频上下文缺 run/turn/chunk id，这一块不回执');
         }
         return;
       }
-      // 上下文先到、音频帧后到，按到达顺序配对。
       _audioContexts.add(context);
       _turnContext ??= context;
     } else if (event.action == 'response.audio.started') {
+      _userTurnOpen = false;
+      _modelTurnOpen = false;
+      _modelTurnTranscriptSeen = false;
       _player?.resetPlayed();
       _resetMossTurn();
-    } else if (event.audioStop) {
+    } else if (event.audioStop || event.interrupted) {
+      _modelTurnOpen = false;
       final context = _turnContext ??
           (_audioContexts.isEmpty ? null : _audioContexts.first);
       unawaited(() async {
@@ -484,6 +582,7 @@ class PcmDuplexCall {
         );
       }());
     } else if (event.action == 'response.audio.done') {
+      _modelTurnOpen = false;
       _turnDoneSeen = true;
       _maybeSendPlaybackCompleted();
     } else if (event.closed && _live) {
@@ -529,6 +628,7 @@ class PcmDuplexCall {
     _liveAudioChunks++;
     _liveAudioBytes += pcm.length;
     _turnChunksPending++;
+    _notifyActivity(fromUser: false);
     unawaited(_player?.enqueue(PcmPlaybackChunk(
       pcm: pcm,
       sampleRate: MossLiveProtocol.outputSampleRate,

@@ -77,6 +77,7 @@ class GptLiveCall extends ChangeNotifier {
   MediaStream? _mic;
   Completer<void>? _closed;
   bool _persisted = false;
+  Future<void>? _persistFuture;
   bool _disposed = false;
   Timer? _idleTimer;
   GptLiveIdleWatch? _idleWatch;
@@ -240,6 +241,9 @@ class GptLiveCall extends ChangeNotifier {
           ? await LiveVoiceSettings.getMossVoice()
           : MossLiveVoice.serverDefault,
       onTranscript: _onPcmTranscript,
+      onActivity: ({required bool fromUser}) {
+        _idleWatch?.recordActivity(DateTime.now(), fromUser: fromUser);
+      },
       onLive: () {},
       onFailed: (message) {
         if (phase == GptLiveCallPhase.connecting ||
@@ -382,14 +386,19 @@ class GptLiveCall extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 挂断：请求服务端正常关闭（最多等 3 秒），释放连接，写回转写。
+  /// 确保当前已有转写立即落库（幂等，可供通话页退出前等待，杜绝聊天页查库早于写库的竞态）。
+  Future<void> ensurePersisted() => _persistFuture ??= _persist();
+
+  /// 挂断：立即开始写回转写，同时请求服务端正常关闭（最多等 3 秒）并释放连接。
   Future<void> hangUp({String reason = 'user'}) async {
     if (phase == GptLiveCallPhase.ending || phase == GptLiveCallPhase.ended) {
+      await (_persistFuture ?? Future<void>.value());
       return;
     }
     _endReason ??= reason;
     final wasLive = phase == GptLiveCallPhase.live;
     _setPhase(GptLiveCallPhase.ending);
+    final persistTask = ensurePersisted();
     if (wasLive && _dc?.state == RTCDataChannelState.RTCDataChannelOpen) {
       _closed = Completer<void>();
       try {
@@ -397,8 +406,7 @@ class GptLiveCall extends ChangeNotifier {
         await _closed!.future.timeout(const Duration(seconds: 3));
       } catch (_) {}
     }
-    await _release();
-    await _persist();
+    await Future.wait([_release(), persistTask]);
     await _recordEnd();
     _setPhase(GptLiveCallPhase.ended);
   }
@@ -570,6 +578,10 @@ class GptLiveCall extends ChangeNotifier {
     _idleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       // Haru 一条事件都没收到时转写恒空，静音看门狗会误判整通没人说话。
       if (_haru != null && !_haru!.hasEvents) return;
+      if (_pcm?.hasActiveToolWork ?? false) {
+        _idleWatch?.recordActivity(DateTime.now());
+        return;
+      }
       switch (_idleWatch?.evaluate(DateTime.now())) {
         case GptLiveIdleAction.prompt:
           _sendIdlePrompt();
@@ -708,7 +720,10 @@ class GptLiveCall extends ChangeNotifier {
   void _fail(String message) {
     error = message;
     _endReason ??= 'failed:$message';
-    unawaited(_release().then((_) => _persist()).then((_) => _recordEnd()));
+    final persistTask = ensurePersisted();
+    unawaited(
+      Future.wait([_release(), persistTask]).then((_) => _recordEnd()),
+    );
     _setPhase(GptLiveCallPhase.failed);
   }
 
@@ -735,6 +750,9 @@ class GptLiveCall extends ChangeNotifier {
     _inFlightDelegations.clear();
     _cancelledDelegations.clear();
     _idleTimer?.cancel();
+    if (!_persisted && transcript.finished.isNotEmpty) {
+      unawaited(ensurePersisted());
+    }
     unawaited(_release());
     super.dispose();
   }

@@ -169,7 +169,10 @@ class MossLiveProtocol {
       sessionId: _string(map?['session_id']),
       voiceId: _string(map?['name']),
       error: _errorText(map?['error'] ?? json['error']),
-      text: _string(map?['text']),
+      text: _extractTranscriptText(action, map),
+      responseFallbackText: _extractResponseFallbackText(action, map),
+      closeReason:
+          _string(map?['reason'] ?? map?['close_reason'] ?? json['reason']),
       audioContext: MossAudioContext.from(map),
       playedReason: _string(map?['reason']),
       callId: _string(map?['call_id']),
@@ -177,6 +180,50 @@ class MossLiveProtocol {
       createdItemType: _string(item?['type']),
       createdItemCallId: _string(item?['call_id']),
     );
+  }
+
+  static String? _extractTranscriptText(
+    String action,
+    Map<String, dynamic>? map,
+  ) {
+    if (map == null) return null;
+    final direct = _string(map['text']) ?? _string(map['transcript']);
+    if (direct != null) return direct;
+    final delta = map['delta'];
+    if (action.endsWith('.delta')) {
+      return (delta is String && delta.isNotEmpty) ? delta : null;
+    }
+    return _string(delta);
+  }
+
+  static String? _extractResponseFallbackText(
+    String action,
+    Map<String, dynamic>? map,
+  ) {
+    if (action != 'response.done' || map == null) return null;
+    final response = map['response'];
+    if (response is! Map) return null;
+    final output = response['output'];
+    if (output is! List) return null;
+    final parts = <String>[];
+    for (final entry in output) {
+      if (entry is! Map) continue;
+      final type = entry['type'];
+      if (type == 'function_call') continue;
+      final direct = _string(entry['transcript']) ?? _string(entry['text']);
+      if (direct != null) parts.add(direct);
+      final content = entry['content'];
+      if (content is List) {
+        for (final part in content) {
+          if (part is Map) {
+            final t = _string(part['transcript']) ?? _string(part['text']);
+            if (t != null) parts.add(t);
+          }
+        }
+      }
+    }
+    if (parts.isEmpty) return null;
+    return parts.join('\n');
   }
 
   static List<MossFunctionCall> _parseFunctionCalls(
@@ -308,6 +355,8 @@ class MossLiveServerEvent {
     this.voiceId,
     this.error,
     this.text,
+    this.responseFallbackText,
+    this.closeReason,
     this.audioContext,
     this.playedReason,
     this.callId,
@@ -321,6 +370,8 @@ class MossLiveServerEvent {
   final String? voiceId;
   final String? error;
   final String? text;
+  final String? responseFallbackText;
+  final String? closeReason;
   final MossAudioContext? audioContext;
   final String? playedReason;
   final String? callId;
@@ -331,14 +382,49 @@ class MossLiveServerEvent {
   bool get attached => action == 'session_attached';
   bool get sessionUpdated => action == 'session.updated';
   bool get inputTranscript =>
-      action == 'input.transcript.updated' || action == 'input.transcript.done';
+      action == 'input.transcript.updated' ||
+      action == 'input.transcript.done' ||
+      action == 'input.transcript.delta' ||
+      action == 'conversation.item.input_audio_transcription.delta' ||
+      action == 'conversation.item.input_audio_transcription.completed';
   bool get outputTranscript =>
       action == 'output.transcript.updated' ||
-      action == 'output.transcript.done';
+      action == 'output.transcript.done' ||
+      action == 'output.transcript.delta' ||
+      action == 'response.audio_transcript.delta' ||
+      action == 'response.audio_transcript.done' ||
+      action == 'response.output_text.delta' ||
+      action == 'response.output_text.done';
+  bool get isTranscriptDelta => action.endsWith('.delta');
+  bool get isTranscriptFinal =>
+      action.endsWith('.done') || action.endsWith('.completed');
   bool get audioContextEvent => action == 'response.audio.context';
   bool get audioStop => action == 'response.audio.stop';
   bool get interrupted => action == 'response.interrupted';
   bool get closed => action == 'session.closed';
+  bool get paused => action == 'session.paused';
+  bool get resumed => action == 'session.resumed';
+
+  static bool isFatalMidCallError(String? error) {
+    if (error == null || error.trim().isEmpty) return false;
+    final lower = error.toLowerCase();
+    const fatalMarkers = <String>[
+      'unauthorized',
+      'invalid_api_key',
+      'authentication',
+      'forbidden',
+      'insufficient_quota',
+      'billing',
+      'quota',
+      'balance',
+      'session_expired',
+      'session_not_found',
+      'session_closed',
+      'max_duration',
+      'connection_expired',
+    ];
+    return fatalMarkers.any(lower.contains);
+  }
   bool get isFunctionCallArgumentsDone =>
       action == 'response.function_call_arguments.done';
   bool get isResponseDone => action == 'response.done';
@@ -390,6 +476,7 @@ class MossLiveHandshake {
   /// 返回 false 时交由通话层处理转写、媒体、挂断等事件。
   bool handle(MossLiveServerEvent event) {
     if (_step == _MossStep.failed) return true;
+    if (_step == _MossStep.ready && micEnabled) return false;
     if (event.error != null || event.action == 'error') {
       final where = _step == _MossStep.ready && micEnabled ? '通话' : step;
       _fail('MOSS 在 $where 时拒绝了请求：${event.error ?? '未知错误'}');

@@ -55,6 +55,10 @@ class MossToolHarness {
   /// 当前由 `watchout_today` / `watchout_item` 同步的进行中训练单锚点（供测试与秒表到点注入）。
   String? get activeWorkoutAnchor => _activeWorkoutAnchor;
 
+  /// 当前是否有正在运行的 `call_timer` 真秒表（防止静音看门狗在静默拉伸读秒期间误挂断）。
+  bool get hasActiveWork =>
+      !_disposed && _timers.values.any((t) => t.timer.isActive);
+
   /// 构建传给 MOSS `session.update.session.tools` 的工具清单。
   List<Map<String, dynamic>> get toolDefinitions => [
         for (final tool in _externalTools)

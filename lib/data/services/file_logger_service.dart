@@ -53,26 +53,134 @@ class FileLoggerService {
         'last_write_error_time': _lastWriteErrorTime?.toIso8601String(),
       };
 
-  /// Initialize logging
-  Future<void> initialize({Directory? logDirectory}) async {
+  static final RegExp _bearerRedaction =
+      RegExp(r'Bearer\s+[A-Za-z0-9._\-]{12,}', caseSensitive: false);
+  static final RegExp _skRedaction =
+      RegExp(r'\bsk-[A-Za-z0-9_\-]{12,}\b');
+  static final RegExp _querySecretRedaction = RegExp(
+    r'([?&](?:api_key|key|token)=)[^&\s"' "'" r']+',
+    caseSensitive: false,
+  );
+
+  /// Redact bearer tokens, API keys, and query secrets before writing to disk.
+  static String redactSensitive(String input) {
+    if (input.isEmpty) return input;
+    return input
+        .replaceAll(_bearerRedaction, 'Bearer [REDACTED]')
+        .replaceAll(_skRedaction, 'sk-[REDACTED]')
+        .replaceAllMapped(_querySecretRedaction, (m) => '${m[1]}[REDACTED]');
+  }
+
+  /// Initialize logging.
+  ///
+  /// On Android (when [logDirectory] is not explicitly overridden), logs are
+  /// stored in the app-scoped external files directory
+  /// (`/sdcard/Android/data/<pkg>/files/logs`) so USB `adb` can read/pull logs
+  /// even on non-debuggable Release builds without exposing logs to other apps.
+  /// Any pre-existing internal `app_flutter/logs/*.log` files are migrated once.
+  Future<void> initialize({
+    Directory? logDirectory,
+    @visibleForTesting Directory? legacyInternalDocDirectory,
+  }) async {
     _initializeCalled = true;
     try {
-      final appDocDir = logDirectory == null
-          ? await getApplicationDocumentsDirectory()
-          : null;
-      _logDirectory =
-          logDirectory ?? Directory('${appDocDir!.path}/$_logDirName');
+      Directory? internalLogsDir;
+      if (legacyInternalDocDirectory != null) {
+        internalLogsDir =
+            Directory('${legacyInternalDocDirectory.path}/$_logDirName');
+      }
+      if (logDirectory != null) {
+        _logDirectory = logDirectory;
+      } else {
+        final appDocDir = await getApplicationDocumentsDirectory();
+        internalLogsDir ??= Directory('${appDocDir.path}/$_logDirName');
+        Directory? preferredDir;
+        if (!kIsWeb && Platform.isAndroid) {
+          try {
+            final extDir = await getExternalStorageDirectory();
+            if (extDir != null) {
+              preferredDir = Directory('${extDir.path}/$_logDirName');
+            }
+          } catch (_) {
+            preferredDir = null;
+          }
+        }
+        _logDirectory = preferredDir ?? internalLogsDir;
+      }
       if (!await _logDirectory!.exists()) {
         await _logDirectory!.create(recursive: true);
       }
+      if (internalLogsDir != null) {
+        await _migrateLegacyLogsIfNeeded(internalLogsDir, _logDirectory!);
+      }
       _initializeSucceeded = true;
       // clean old logs on startup
-      _cleanOldLogs();
+      await _cleanOldLogs();
     } catch (e) {
       // if init fails, use debugPrint as fallback
       _initializeError = e.toString();
       debugPrint('Failed to initialize FileLoggerService: $e');
     }
+  }
+
+  Future<void> _migrateLegacyLogsIfNeeded(
+    Directory sourceDir,
+    Directory targetDir,
+  ) async {
+    try {
+      if (!await sourceDir.exists()) return;
+      if (sourceDir.absolute.path == targetDir.absolute.path) return;
+      final entries = sourceDir.listSync();
+      for (final entity in entries) {
+        if (entity is! File || !entity.path.endsWith('.log')) continue;
+        try {
+          final fileName = _extractFileName(entity.path);
+          if (fileName.isEmpty) continue;
+          final rawBytes = await entity.readAsBytes();
+          final text = redactSensitive(
+            const SystemEncoding().decode(rawBytes),
+          );
+          final targetFile = File('${targetDir.path}/$fileName');
+          if (text.trim().isNotEmpty) {
+            if (!await targetFile.exists()) {
+              await targetFile.writeAsString(text, flush: true);
+            } else {
+              final existing = await targetFile.readAsString();
+              final merged = existing.isEmpty
+                  ? text
+                  : '${text.trimRight()}\n$existing';
+              await targetFile.writeAsString(merged, flush: true);
+            }
+          }
+          await entity.delete();
+        } catch (e) {
+          debugPrint('Failed to migrate legacy log file ${entity.path}: $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to scan legacy log directory: $e');
+    }
+  }
+
+  static String _extractFileName(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    final idx = normalized.lastIndexOf('/');
+    return idx >= 0 ? normalized.substring(idx + 1) : normalized;
+  }
+
+  @visibleForTesting
+  Future<void> resetForTesting() async {
+    await dispose();
+    _logDirectory = null;
+    _currentSinkDate = null;
+    _initializeCalled = false;
+    _initializeSucceeded = false;
+    _initializeError = null;
+    _writeAttempts = 0;
+    _writeSuccesses = 0;
+    _lastWriteError = null;
+    _lastWriteErrorTime = null;
+    _lastSuccessTime = null;
   }
 
   /// Get today's date string
@@ -132,11 +240,14 @@ class FileLoggerService {
     // 1. Prepare content (no lock needed)
     final timestamp = DateFormat('yyyy-MM-dd HH:mm:ss.SSS').format(record.time);
     final level = record.level.name.toUpperCase().padRight(5);
+    final tag =
+        record.loggerName.isNotEmpty ? ' [${record.loggerName}]' : '';
     final message = record.message;
     final error = record.error != null ? ' | Error: ${record.error}' : '';
     final stackTrace =
         record.stackTrace != null ? '\n${record.stackTrace}' : '';
-    final logLine = '[$timestamp] $level: $message$error$stackTrace';
+    final logLine =
+        redactSensitive('[$timestamp] $level$tag: $message$error$stackTrace');
 
     // 2. Critical section: file operations
     // Serialize access to the sink because IOSink.flush() prohibits concurrent usage.
@@ -147,10 +258,10 @@ class FileLoggerService {
         // write to buffer
         _sink?.writeln(logLine);
 
-        // on severe error or every 5s, flush to disk
+        // on warning/severe or every 2s, flush to disk so ADB sees recent calls immediately
         final now = DateTime.now();
-        if (record.level >= Level.SEVERE ||
-            now.difference(_lastFlushTime).inSeconds >= 5) {
+        if (record.level >= Level.WARNING ||
+            now.difference(_lastFlushTime).inSeconds >= 2) {
           await _sink?.flush();
           _lastFlushTime = now;
         }
@@ -198,14 +309,14 @@ class FileLoggerService {
 
     try {
       final now = DateTime.now();
-      final cutoffDate = now.subtract(Duration(days: _retentionDays));
+      final cutoffDate = now.subtract(const Duration(days: _retentionDays));
 
       final files = _logDirectory!.listSync();
       for (var file in files) {
         if (file is File && file.path.endsWith('.log')) {
           try {
             // extract date from filename: app_2025-12-25.log -> 2025-12-25
-            final fileName = file.path.split('/').last;
+            final fileName = _extractFileName(file.path);
             if (fileName.startsWith('app_') && fileName.endsWith('.log')) {
               final dateStr = fileName.substring(4, fileName.length - 4);
               final fileDate = DateFormat('yyyy-MM-dd').parse(dateStr);

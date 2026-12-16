@@ -2,7 +2,7 @@
 
 本文件只写现状，供林埃（i）与各会话读取。2026-10-23 之前的逐日记录已移入 [历史归档](archive/I_PROJECT_STATE_HISTORY_20261023.md)，过程细节见 [DEVLOG](../../DEVLOG.md)，总指挥规则和计划见 [总指挥交接](handoffs/COMMANDER_HANDOFF_20261022.md)。
 
-## 当前状态（2026-12-15）
+## 当前状态（2026-12-16）
 
 ### 生产
 - 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 Watch-out M2 `930365da`；含 M2.5 动态训练单防失忆状态机 `workout_*` / `active_workout`、情境教训分类与中文 App 名自动绑包名的最新候选为 `server.mjs` `1a950837`、`oauth.mjs` `ac7106c4` 待热换，《每日康复训练计划》已按 `plan.md` 投递 Taildrop 待落位 `watchout\plan.md`；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。

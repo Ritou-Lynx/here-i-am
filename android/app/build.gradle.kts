@@ -213,3 +213,12 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     testImplementation("junit:junit:4.13.2")
 }
+
+// Prevent AGP incremental JNI caching from packaging a stale Flutter AOT libapp.so.
+tasks.matching {
+    it.name.startsWith("merge") &&
+        (it.name.endsWith("JniLibFolders") || it.name.endsWith("NativeLibs")) ||
+        (it.name.startsWith("strip") && it.name.endsWith("DebugSymbols"))
+}.configureEach {
+    outputs.upToDateWhen { false }
+}

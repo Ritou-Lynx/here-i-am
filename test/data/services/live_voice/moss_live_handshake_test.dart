@@ -5,6 +5,8 @@ import 'package:dart_agent_core/dart_agent_core.dart';
 // ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:memex/data/services/gpt_live/gpt_live_idle_watch.dart';
+import 'package:memex/data/services/gpt_live/gpt_live_protocol.dart';
 import 'package:memex/data/services/live_voice/live_voice_persona.dart';
 import 'package:memex/data/services/live_voice/moss_live_protocol.dart';
 import 'package:memex/data/services/live_voice/moss_live_voice.dart';
@@ -834,6 +836,189 @@ void main() {
 
       harness.dispose();
       expect(harness.activeWorkoutAnchor, isNull);
+    });
+  });
+
+  test('通话接通后（micEnabled=true）收到非致命 error 交给通话层不掐断，自检（micEnabled=false）仍拦截',
+      () {
+    // 1. 真实通话 micEnabled=true：握手 ready 后 error 返回 false（由 _onMoss 按致命性分级处理，不直接触发握手失败）
+    final liveErrors = <String>[];
+    final liveHandshake = MossLiveHandshake(
+      voice: MossLiveVoice.serverDefault,
+      persona: persona,
+      micEnabled: true,
+      send: (_, __) {},
+      onReady: () {},
+      onError: liveErrors.add,
+    );
+    liveHandshake.handle(
+      MossLiveProtocol.parse(jsonEncode({
+        'action': 'session_attached',
+        'data': {'session_id': 's1'},
+      }))!,
+    );
+    liveHandshake.handle(
+      MossLiveProtocol.parse(jsonEncode({'action': 'session.updated'}))!,
+    );
+    final consumed = liveHandshake.handle(
+      MossLiveProtocol.parse(jsonEncode({
+        'action': 'error',
+        'data': {
+          'error': {
+            'code': 'response_already_in_progress',
+            'message': 'A response is already active',
+          },
+        },
+      }))!,
+    );
+    expect(consumed, isFalse);
+    expect(liveErrors, isEmpty);
+    expect(
+      MossLiveServerEvent.isFatalMidCallError('response_already_in_progress'),
+      isFalse,
+    );
+    expect(
+      MossLiveServerEvent.isFatalMidCallError('insufficient_quota balance 0'),
+      isTrue,
+    );
+
+    // 2. 自检 micEnabled=false：ready 后静默观察期内的 error 仍由握手层捕获失败
+    final probeErrors = <String>[];
+    final probeHandshake = MossLiveHandshake(
+      voice: MossLiveVoice.serverDefault,
+      persona: persona,
+      micEnabled: false,
+      send: (_, __) {},
+      onReady: () {},
+      onError: probeErrors.add,
+    );
+    probeHandshake.handle(
+      MossLiveProtocol.parse(jsonEncode({'action': 'session_attached'}))!,
+    );
+    probeHandshake.handle(
+      MossLiveProtocol.parse(jsonEncode({'action': 'session.updated'}))!,
+    );
+    final probeConsumed = probeHandshake.handle(
+      MossLiveProtocol.parse(jsonEncode({
+        'action': 'error',
+        'data': {'error': 'invalid_public_request'},
+      }))!,
+    );
+    expect(probeConsumed, isTrue);
+    expect(probeErrors, hasLength(1));
+  });
+
+  test('MOSS 1.1 多形态转写解析、response.done 文本兜底与连续两轮同方发言不互相覆盖', () {
+    // 1. 解析 audio_transcript.delta / done 与 response.done output 文本兜底
+    final deltaEv = MossLiveProtocol.parse(jsonEncode({
+      'action': 'response.audio_transcript.delta',
+      'data': {'delta': '先侧身'},
+    }))!;
+    expect(deltaEv.outputTranscript, isTrue);
+    expect(deltaEv.isTranscriptDelta, isTrue);
+    expect(deltaEv.isTranscriptFinal, isFalse);
+    expect(deltaEv.text, '先侧身');
+
+    final doneEv = MossLiveProtocol.parse(jsonEncode({
+      'action': 'response.audio_transcript.done',
+      'data': {'transcript': '先侧身再手撑起床'},
+    }))!;
+    expect(doneEv.outputTranscript, isTrue);
+    expect(doneEv.isTranscriptDelta, isFalse);
+    expect(doneEv.isTranscriptFinal, isTrue);
+    expect(doneEv.text, '先侧身再手撑起床');
+
+    final respDoneEv = MossLiveProtocol.parse(jsonEncode({
+      'action': 'response.done',
+      'data': {
+        'response': {
+          'output': [
+            {
+              'type': 'message',
+              'content': [
+                {'type': 'audio', 'transcript': '工具查完啦，今天还有晚间核心没做。'},
+              ],
+            },
+          ],
+        },
+      },
+    }))!;
+    expect(respDoneEv.isResponseDone, isTrue);
+    expect(respDoneEv.responseFallbackText, '工具查完啦，今天还有晚间核心没做。');
+
+    // 2. 验证话轮在 *.done 重置 forceNew 后，连续两段模型回复不会把第一段擦掉
+    final transcript = GptLiveTranscript();
+    transcript.addFlexible(
+      fromUser: false,
+      text: '好的，我先帮你查一下今天的大纲',
+      replace: true,
+      forceNew: true,
+    );
+    transcript.addFlexible(
+      fromUser: false,
+      text: '好的，我先帮你查一下今天的大纲。',
+      replace: true,
+      forceNew: false,
+    );
+    // 第一轮 output.transcript.done 封口后，工具返回触发第二轮模型发言（forceNew: true）
+    transcript.addFlexible(
+      fromUser: false,
+      text: '查到了，早间激活还没打卡，我们现在开始第 1 组！',
+      replace: true,
+      forceNew: true,
+    );
+    expect(transcript.finished, hasLength(2));
+    expect(transcript.finished[0].text.toString(), '好的，我先帮你查一下今天的大纲。');
+    expect(
+      transcript.finished[1].text.toString(),
+      '查到了，早间激活还没打卡，我们现在开始第 1 组！',
+    );
+  });
+
+  test('静音看门狗 recordActivity 与 MossToolHarness.hasActiveWork 防读秒误挂断', () {
+    fakeAsync((async) {
+      final harness = MossToolHarness(
+        sendEvent: (_, __) {},
+        externalTools: const [],
+      );
+      expect(harness.hasActiveWork, isFalse);
+      harness.handleEvent(MossLiveProtocol.parse(jsonEncode({
+        'action': 'response.function_call_arguments.done',
+        'data': {
+          'call_id': 'timer_active_1',
+          'name': 'call_timer',
+          'arguments': jsonEncode({
+            'action': 'start',
+            'seconds': 30,
+            'label': '平板支撑',
+          }),
+        },
+      }))!);
+      expect(harness.hasActiveWork, isTrue);
+      async.elapse(const Duration(seconds: 30));
+      expect(harness.hasActiveWork, isFalse);
+
+      final t0 = DateTime(2026, 12, 16, 22, 0);
+      final watch = GptLiveIdleWatch(idleMinutes: 5, lastTranscriptAt: t0);
+      // 第 4 分钟有语音/音频活动 → 第 5 分钟不会触发 prompt
+      watch.recordActivity(t0.add(const Duration(minutes: 4)));
+      expect(
+        watch.evaluate(t0.add(const Duration(minutes: 5))),
+        GptLiveIdleAction.none,
+      );
+      // 满 9 分钟触发 prompt 后，10 秒内收到用户人声活动（哪怕尚未出转写）立即解除挂断倒计时
+      expect(
+        watch.evaluate(t0.add(const Duration(minutes: 9))),
+        GptLiveIdleAction.prompt,
+      );
+      watch.recordActivity(
+        t0.add(const Duration(minutes: 9, seconds: 10)),
+        fromUser: true,
+      );
+      expect(
+        watch.evaluate(t0.add(const Duration(minutes: 9, seconds: 25))),
+        GptLiveIdleAction.none,
+      );
     });
   });
 }

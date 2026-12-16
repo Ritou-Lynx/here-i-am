@@ -128,6 +128,14 @@ class _GptLiveCallScreenState extends State<GptLiveCallScreen> {
     _autoExit?.cancel();
     final route = ModalRoute.of(context);
     setState(() => _exitScheduled = true);
+    unawaited(_waitPersistAndPop(route));
+  }
+
+  Future<void> _waitPersistAndPop(ModalRoute<dynamic>? route) async {
+    try {
+      await _call.ensurePersisted().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    if (!mounted) return;
     // 等 PopScope 放行后再退出，避免被上一帧的 canPop=false 拦住。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || route == null || !route.isActive) return;

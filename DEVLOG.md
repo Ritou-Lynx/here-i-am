@@ -1,3 +1,10 @@
+## 2026-12-16 MOSS Live 1.1 通话稳定性与转写修复 + Release 包 ADB 日志直读
+- 防误挂断与保活：`MossLiveHandshake` 在真实通话接通后不再将非致命 `error` 一刀切判为断连（仅鉴权/额度/会话失效才中断，普通协议碰撞记警告保活）；MOSS/Gemini WebSocket 补 `20s` `pingInterval` 心跳；静音看门狗接入音频收发、麦克风人声峰值及 `call_timer` 读秒活跃态防误杀；解除 MOSS 控制事件 40 条日志上限；`build.gradle.kts` 禁用 AGP 增量 JNI 合并缓存防止打包陈旧 `libapp.so`。
+- 转写防覆盖与退页必现：修复 `_onMoss` 漏重置 `_userTurnOpen`/`_modelTurnOpen` 导致同方连续两轮发言后句覆盖前句的问题，补齐 MOSS 1.1 `audio_transcript.delta/done` 与 `response.done` 文本兜底；`GptLiveCall` 在挂断、异常断线或退页时立即并发落库 `ensurePersisted()`，消除退回聊天页查库早于写库的空白竞态。
+- Release 包 ADB 日志直读：`FileLoggerService` 在 Android 默认落盘至应用专属外部目录 `/sdcard/Android/data/<pkg>/files/logs`（对其他应用隔离、免额外权限、支持 USB `adb` 直读），自动脱敏凭据、`WARNING` 级立即刷盘，并在启动时自动将旧内部目录日志一次性迁移出来（真机已实测迁出并直读 14 天日志）。
+
+---
+
 ## 2026-12-15 Watch-out M2.5 体验闭环（动态训练单防失忆状态机、吃一堑长一智主动归档与可视化管理）
 - 动态训练单防失忆状态机：`watchout_item` 新增 `workout_start / workout_advance / workout_adjust / workout_undo / workout_end`（原子落盘 `workout_session.json`，04:00 跨日自动过期，整套完成自动打卡关联大纲节点），`watchout_today` 暴露 `active_workout` 并热注入 `i_context`；MOSS Live 1.1 `MossToolHarness` 捕获训练单进度锚点并在 `call_timer` 真秒表到点唤醒时自动喂回当前项/组与下一步要领，解决长语音通话、插话问答或重连后的组数失忆。
 - 吃一堑长一智无感归档与手机端可视化：`watchout_lesson` 新增 `category`（情境提醒 / 外卖避雷 / 好吃复购 / 生活经验）与 19 类常用中文 App 别名 `app_names` / 触发词自动绑包名（新候选 `server.mjs` `1a950837`，`oauth.mjs` `ac7106c4`）；手机端同一应用冷启动命中多条教训自动合并单条播报防刷屏，`我的 → 随身看护` 新增「进行中训练单」与「吃一堑长一智 & 红黑榜」管理面板（查看/开关/删除/手动新增）；更新文字与全双工语音提示词，对日常吐槽踩雷、好吃复购、忘打卡或改地址主动落库。
