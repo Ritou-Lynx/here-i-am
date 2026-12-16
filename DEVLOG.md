@@ -2,7 +2,8 @@
 - 起因：全双工语音通话中途插入耳机，声音仍走外放。根因：API 31+ 开 call 时 `setCommunicationDevice` 显式钉住内置扬声器，后插耳机不会自动改路由；WebRTC 路径（GPT-Live/Haru）还直接用 `Helper.setSpeakerphoneOn` 无条件强开外放。
 - 原生：`AudioRouteChannelHandler` 在 `setCallActive` 生命周期内注册 `AudioDeviceCallback`——通话中插入有线/USB/蓝牙耳机即切换通信设备（选不中则清钉住交回系统），拔光外部输出恢复用户外放/听筒偏好，挂断 `clearCommunicationDevice`。决策抽为纯逻辑 `CallAudioRoutePolicy`（有线 > USB > 蓝牙优先）。
 - Dart：GPT-Live/Haru 的扬声器控制 Android 统一走 `audio_route` 通道；GPT-Live WebRTC 补 `setCallActive(true/false)` 钩子。PCM（Gemini/MOSS）与半双工全局通话原已走该通道，自动受益。
-- 验证：Kotlin 单测 7/7 过（`testHereIAmV3DebugUnitTest`，含主源码编译）；改动 Dart 路径 analyze 无问题；`gpt_live` + `live_voice` + 通话页 96 例全过。真机插拔属 L3，待真机复验。
+- 验证：Kotlin 单测 7/7 过（`testHereIAmV3DebugUnitTest`，含主源码编译）；改动 Dart 路径 analyze 无问题；`gpt_live` + `live_voice` + 通话页 96 例全过；守护测试过。真机插拔属 L3，待用户实测。
+- 已按用户授权 commit 并 push（`54bbb4c2`），hereIAmV3 debug 覆盖安装到手机（RFCWC01PBKK）并冷启动正常；APK SHA-256 `c63e51c10a94c744fb0849fd9210bf71b043a22b2499237de58d6ce5d3ff9cab`。此包基于 `origin/v3-lab`（42000572）加本修复，比手机上旧包新得多。
 - 基线 `origin/v3-lab`（42000572），独立 worktree 开发，未合入；主目录进行中的 watchout 改动未触碰。
 
 ---
