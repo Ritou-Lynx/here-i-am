@@ -1,3 +1,12 @@
+## 2026-12-16 通话中插耳机不再外放：原生路由跟随插拔（codex/headset-route-20261216）
+- 起因：全双工语音通话中途插入耳机，声音仍走外放。根因：API 31+ 开 call 时 `setCommunicationDevice` 显式钉住内置扬声器，后插耳机不会自动改路由；WebRTC 路径（GPT-Live/Haru）还直接用 `Helper.setSpeakerphoneOn` 无条件强开外放。
+- 原生：`AudioRouteChannelHandler` 在 `setCallActive` 生命周期内注册 `AudioDeviceCallback`——通话中插入有线/USB/蓝牙耳机即切换通信设备（选不中则清钉住交回系统），拔光外部输出恢复用户外放/听筒偏好，挂断 `clearCommunicationDevice`。决策抽为纯逻辑 `CallAudioRoutePolicy`（有线 > USB > 蓝牙优先）。
+- Dart：GPT-Live/Haru 的扬声器控制 Android 统一走 `audio_route` 通道；GPT-Live WebRTC 补 `setCallActive(true/false)` 钩子。PCM（Gemini/MOSS）与半双工全局通话原已走该通道，自动受益。
+- 验证：Kotlin 单测 7/7 过（`testHereIAmV3DebugUnitTest`，含主源码编译）；改动 Dart 路径 analyze 无问题；`gpt_live` + `live_voice` + 通话页 96 例全过。真机插拔属 L3，待真机复验。
+- 基线 `origin/v3-lab`（42000572），独立 worktree 开发，未合入；主目录进行中的 watchout 改动未触碰。
+
+---
+
 ## 2026-12-13 随身林埃（Watch-out）定稿与 M1 MCP 读写删改闭环上线（PR #129）
 - 需求与路线图定稿：修订 `WATCHOUT_COMPANION_PRD.md` 与 `WATCHOUT_COMPANION_ROADMAP.md`，重排为 M1（MCP 闭环先行）→ M2（三档自适应提醒 + 有线/无耳机路由 + 包名白名单情境触发 + 线控随口记）→ M3（“宝贝/宝贝宝贝”本地唤醒词）→ M4（常驻通话旁路督导与外部编排）；心率臂带与床头哨兵降为纯可选挂件。
 - 飞书日记写入、自动建档与删改闭环：新增 `notes_diary_tools.mjs`（`notes_append`，严格限定在日记文件夹内：04:00 日界追加并即时同步镜像，无当日日记时经 `folder_list` 防重后按“YYYY 年 M 月 D 日”自动新建，经 `docs +fetch --detail with-ids` 顶层 XML 块追踪实现跨前端共享 `undo_last`、支持 `delete_content` 按块/小节/短语删除其他内容及 `delete_doc` 将整篇日记移入飞书回收站、禁 `overwrite`）；支持 `event_date` 标记 `[补记 YYYY-MM-DD]`，并在 `notes_*` 与 `life_digest` 生成规则中按实际发生日归属。

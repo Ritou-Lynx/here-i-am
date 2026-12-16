@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'package:memex/agent/companion_agent/companion_persona_prompt_builder.dart';
@@ -52,6 +53,8 @@ class GptLiveCall extends ChangeNotifier {
   final Set<String> _inFlightDelegations = <String>{};
   final Set<String> _cancelledDelegations = <String>{};
   static final _log = getLogger('GptLiveCall');
+
+  static const _audioRoute = MethodChannel('com.memexlab.memex/audio_route');
 
   GptLiveCallPhase phase = GptLiveCallPhase.idle;
   String? characterName;
@@ -148,6 +151,11 @@ class GptLiveCall extends ChangeNotifier {
         await Helper.setAndroidAudioConfiguration(
           AndroidAudioConfiguration.communication,
         );
+        try {
+          await _audioRoute.invokeMethod('setCallActive', {'active': true});
+        } catch (e) {
+          _log.warning('setCallActive failed: $e');
+        }
       }
       final pc = await createPeerConnection({'iceServers': []});
       _pc = pc;
@@ -195,7 +203,7 @@ class GptLiveCall extends ChangeNotifier {
       await pc.setRemoteDescription(
         RTCSessionDescription(created.answerSdp, 'answer'),
       );
-      await Helper.setSpeakerphoneOn(speakerOn);
+      await _applySpeakerRoute(speakerOn);
       startedAt = DateTime.now();
       _setPhase(GptLiveCallPhase.live);
       _startIdleWatch(idleHangupMinutes);
@@ -365,10 +373,25 @@ class GptLiveCall extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    try {
-      await Helper.setSpeakerphoneOn(value);
-    } catch (_) {}
+    await _applySpeakerRoute(value);
     notifyListeners();
+  }
+
+  /// Android 走 audio_route 通道：原生层带外接设备守卫和通话中耳机插拔
+  /// 跟随；Helper.setSpeakerphoneOn 会无条件强开外放、压住耳机。
+  Future<void> _applySpeakerRoute(bool enabled) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _audioRoute
+            .invokeMethod('setSpeakerphone', {'enabled': enabled});
+      } catch (e) {
+        _log.warning('setSpeakerphone failed: $e');
+      }
+      return;
+    }
+    try {
+      await Helper.setSpeakerphoneOn(enabled);
+    } catch (_) {}
   }
 
   /// 挂断：请求服务端正常关闭（最多等 3 秒），释放连接，写回转写。
@@ -677,6 +700,11 @@ class GptLiveCall extends ChangeNotifier {
     _isClientDelegation = false;
     _inFlightDelegations.clear();
     _cancelledDelegations.clear();
+    if (_pc != null) {
+      try {
+        await _audioRoute.invokeMethod('setCallActive', {'active': false});
+      } catch (_) {}
+    }
     try {
       for (final t in _mic?.getTracks() ?? const <MediaStreamTrack>[]) {
         await t.stop();

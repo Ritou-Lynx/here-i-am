@@ -2,7 +2,7 @@
 
 本文件只写现状，供林埃（i）与各会话读取。2026-10-23 之前的逐日记录已移入 [历史归档](archive/I_PROJECT_STATE_HISTORY_20261023.md)，过程细节见 [DEVLOG](../../DEVLOG.md)，总指挥规则和计划见 [总指挥交接](handoffs/COMMANDER_HANDOFF_20261022.md)。
 
-## 当前状态（2026-12-13）
+## 当前状态（2026-12-16）
 
 ### 生产
 - 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 Watch-out M1 并实测通过飞书日记读写与撤回；含跨端共享撤回及日记内其他内容删除/整篇移入回收站权限的最新候选为 `server.mjs` `36a82e4c`、`oauth.mjs` `ac7106c4` 待热换；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。
@@ -53,6 +53,7 @@
 - 摄像头按需查看 CAM2：CAM1 源码（#105）已合入但未接入 MCP server/候选，待硬件到货编译实测并做 CAM2 接入。
 
 ### 进行中（新增）
+- 2026-12-16 通话中插耳机仍外放修复（`codex/headset-route-20261216`，基线 `origin/v3-lab` 42000572，独立 worktree，未合入）：根因是 API 31+ `setCommunicationDevice` 显式钉住外放后插耳机不自动改路由。原生 `AudioRouteChannelHandler` 在 `setCallActive` 生命周期内注册 `AudioDeviceCallback` 跟随插拔（插有线/USB/蓝牙即切换、拔光恢复外放/听筒偏好、挂断清钉住），决策抽为 `CallAudioRoutePolicy`；GPT-Live/Haru WebRTC 扬声器控制 Android 统一走 `audio_route` 通道并补 `setCallActive`。Kotlin 单测 7/7、相关 Dart 96 例全过、analyze 无问题；真机插拔复验待做。
 - 2026-12-13 随身林埃（Watch-out）M1 已上线验收并合入 `v3-lab`（PR `#129`）：备用机生产已完成新 Core 6 前端记账 schema、MCP 候选、`life_digest` 及 `watchout.json` / `notes_diary.json` 上线，飞书日记自动建档（“YYYY 年 M 月 D 日”）、追加与撤回实测跑通；已补齐跨前端共享撤回说明、`delete_content`（删除日记内其他指定段落/小节/短语）与 `delete_doc`（将整篇日记移入飞书回收站，严格限制在日记文件夹内，新 `server.mjs` 候选 `36a82e4c`）及手机 App 文字/语音委托路由（手机已覆盖安装 `hereIAmV3` Debug APK）。下一步备用机热换 `36a82e4c` 后进入 M2。
 
 ### 之后
