@@ -6,6 +6,7 @@
 - 已按用户授权 commit 并 push（`54bbb4c2`），hereIAmV3 debug 覆盖安装到手机（RFCWC01PBKK）并冷启动正常；APK SHA-256 `c63e51c10a94c744fb0849fd9210bf71b043a22b2499237de58d6ce5d3ff9cab`。此包基于 `origin/v3-lab`（42000572）加本修复，比手机上旧包新得多。
 - 基线 `origin/v3-lab`（42000572），独立 worktree 开发，未合入；主目录进行中的 watchout 改动未触碰。
 - 顺带修安装脚本：`install_hereiam_v3.ps1` 原用 `adb shell monkey` 拉起应用，monkey 退出时无条件 `thawRotation` 会把系统自动旋转开关打开（每次装机后手机自动旋转被开启的根因）；改用 `am start -n` 直接启动 MainActivity，不碰旋转设置。
+- 重装纠偏：首次装机基于已提交 `v3-lab`，把手机上只存在于主目录未提交改动里的 MOSS 1.1 / StepAudio 等功能回退了。已把主目录未提交改动原样搬入 worktree（主目录未动）、叠加本修复重新构建覆盖安装（135 项相关测试全过），MOSS 1.1 恢复；用 `am start` 拉起后系统自动旋转保持关闭。APK SHA-256 `94a576e217e5556004298d9128f8817c402739380819ebc891ff357553902897`。worktree 工作区现含主目录 WIP 副本，只作构建沙箱，不提交；远端分支仍只含本修复。
 
 ---
 
