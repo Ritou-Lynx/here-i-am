@@ -5,7 +5,7 @@ Set-Location $repoRoot
 
 $expectedBranch = "v3-lab"
 $expectedPackage = "com.memexlab.hereiam.v3"
-$apkPath = "build\app\outputs\flutter-apk\app-hereiamv3-debug.apk"
+$apkPath = "build\app\outputs\flutter-apk\app-hereiamv3-release.apk"
 
 $currentBranch = (& git rev-parse --abbrev-ref HEAD).Trim()
 if ($currentBranch -ne $expectedBranch) {
@@ -44,7 +44,7 @@ if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-& flutter build apk --debug --flavor hereIAmV3
+& flutter build apk --release --flavor hereIAmV3
 if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }

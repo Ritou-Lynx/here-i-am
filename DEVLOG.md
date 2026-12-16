@@ -1,3 +1,10 @@
+## 2026-12-16 WIP 收尾：StepAudio provider 与同步性能优化收编进整合分支
+- 经用户确认无其他进行中规划，把主目录未提交增量收编进 `codex/integrate-voice-20261216`：新增阶跃 StepAudio 实时语音 provider（`step_audio_protocol.dart` + 测试，3.0 / 2.5 / 2.5 订阅三档路由）；同步加密与上传的 JSON 编码挪 `Isolate.run` 防大快照卡 UI；设置页补阶跃 key/音色与 MOSS voice_id 输入；播放器/通话协议配套改动与回归测试。
+- `gpt_live_call.dart` 三方合并干净：StepAudio 路由、Android `audio_route` 耳机修复、`ensurePersisted` 写库三者并存。安装脚本采纳 WIP 的 release 构建并保留 `am start`（不碰自动旋转）；release 签名沿用本机 debug.keystore 材料，覆盖安装兼容。
+- 验证：WIP 路径 analyze 无新增问题（4 项既有基线问题在未改动文件：2 deprecated info + 2 visible_for_testing warning）；Dart 216 项全过（gpt_live / live_voice / sync / 通话页 / 播放设置 / 守护）。主目录工作区原样保留未触碰。
+
+---
+
 ## 2026-12-16 分支整合：watchout-m2 × 耳机路由修复合并（codex/integrate-voice-20261216）
 - 背景：MOSS/watchout 修复与通话中耳机插拔修复分别在两条任务分支开发，手机上的 watchout-m2 包缺耳机修复。以 `codex/watchout-m2-20261213`（f49b163b）为底合入 `codex/headset-route-20261216`（dd27799b），两者同基线 `origin/v3-lab`（42000572）；`codex/watchout-coach-plan-20261213` 已完全包含于 watchout-m2。
 - 冲突 3 处已解：`gpt_live_call.dart` 同时保留「挂断/断线先 `ensurePersisted()` 写库」与「Android 扬声器走 `audio_route` 通道 + `setCallActive` 钩子」；DEVLOG 与项目当前态保留双方记录。安装脚本自动合并为 debug + `am start`（不碰自动旋转）。

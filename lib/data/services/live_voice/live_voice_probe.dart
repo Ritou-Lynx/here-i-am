@@ -15,6 +15,7 @@ import 'live_voice_provider.dart';
 import 'live_voice_settings.dart';
 import 'moss_live_protocol.dart';
 import 'moss_live_voice.dart';
+import 'step_audio_protocol.dart';
 
 /// 一次连接自检的结果。设置页把它写成一句人话给用户看。
 class LiveVoiceProbeResult {
@@ -63,6 +64,8 @@ class LiveVoiceProbe {
     required LiveVoiceProvider provider,
     required String apiKey,
     MossLiveVoice? mossVoice,
+    String? stepVoice,
+    StepAudioConnector stepConnect = StepAudioProtocol.connect,
     Duration timeout = const Duration(seconds: 12),
   }) async {
     if (provider == LiveVoiceProvider.gptLive) {
@@ -91,7 +94,76 @@ class LiveVoiceProbe {
         mossVoice ?? await LiveVoiceSettings.getMossVoice(),
       );
     }
+    if (provider.isStepAudio) {
+      return _probeStep(
+        provider,
+        key,
+        timeout,
+        stepVoice ?? await LiveVoiceSettings.getStepVoice(),
+        stepConnect,
+      );
+    }
     return _probeGemini(key, timeout);
+  }
+
+  /// 和拨号使用同一套会话配置，自检不传人设、历史或音频。
+  static Future<LiveVoiceProbeResult> _probeStep(
+    LiveVoiceProvider provider,
+    String key,
+    Duration timeout,
+    String? voice,
+    StepAudioConnector connect,
+  ) async {
+    final watch = Stopwatch()..start();
+    final done = Completer<LiveVoiceProbeResult>();
+    WebSocketChannel? channel;
+    StreamSubscription<dynamic>? sub;
+    void finish(String stage, String message) {
+      if (done.isCompleted) return;
+      done.complete(LiveVoiceProbeResult(
+        ok: stage == 'ready',
+        stage: stage,
+        message: message.replaceAll(key, '[已隐藏]'),
+        elapsedMs: watch.elapsedMilliseconds,
+      ));
+    }
+
+    void fail(Object error) => finish(stageForError(error),
+        StepAudioProtocol.planError(provider, error) ?? describeError(error));
+
+    try {
+      final socket = connect(StepAudioProtocol.endpoint(provider), key, timeout);
+      channel = socket;
+      final session = StepAudioSession(
+        provider: provider,
+        instructions: '仅测试连接，无需回答。',
+        voiceName: voice,
+        send: socket.sink.add,
+        onReady: () => finish('ready', '${provider.label}已确认会话配置，未开启麦克风。'),
+        onError: (message) => finish('server', message),
+      );
+      unawaited(socket.ready.catchError(fail));
+      sub = socket.stream.listen(
+        session.handle,
+        onError: fail,
+        onDone: () => finish('closed', '等待 ${session.waitingFor} 时连接已关闭。'),
+        cancelOnError: true,
+      );
+      return await done.future.timeout(timeout, onTimeout: () {
+        finish('timeout', '等待 ${session.waitingFor} 超时。');
+        return done.future;
+      });
+    } catch (e) {
+      fail(e);
+      return done.future;
+    } finally {
+      try {
+        await sub?.cancel();
+      } catch (_) {}
+      try {
+        await channel?.sink.close();
+      } catch (_) {}
+    }
   }
 
   /// Gemini：连上后只发 setup，等 setupComplete。
@@ -278,6 +350,7 @@ class LiveVoiceProbe {
         elapsedMs: watch.elapsedMilliseconds,
       )),
       onReady: () {
+        // 媒体模式和麦克风状态可能没有单独的确认，留出接收拒绝消息的时间。
         quiet = Timer(const Duration(milliseconds: 1500), () {
           finish(LiveVoiceProbeResult(
             ok: true,

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -47,16 +48,25 @@ class MemoryDataSyncService {
         filePrefix: 'memory_sync_source',
         onProgress: onProgress,
       );
-      await BackupService.inspectBackup(backupPath);
-      final backupBytes = await File(backupPath).readAsBytes();
-      final framed = frameBackupBytes(
-        backupBytes,
-        createdAt: DateTime.now().toUtc(),
-      );
+      final snapshotPath = backupPath;
+      final stampedAt = DateTime.now().toUtc();
       onProgress?.call('正在加密数据快照...');
-      final envelope = await ConfigSyncCrypto.sealBytes(framed, passphrase);
-      envelope['package_kind'] = payloadKind;
-      envelope['payload_version'] = payloadVersion;
+      // Validate + read + frame + seal in ONE background isolate. inspectBackup
+      // reads and inflates the whole zip, so it must not run on the UI isolate
+      // either; the multi-MB snapshot, ciphertext and base64 string never land
+      // on the UI heap, and the seconds-long CPU work cannot block input (ANR).
+      final envelope = await Isolate.run(() async {
+        await BackupService.inspectBackup(snapshotPath);
+        final backupBytes = await File(snapshotPath).readAsBytes();
+        final framed = frameBackupBytes(backupBytes, createdAt: stampedAt);
+        final sealed = await ConfigSyncCrypto.sealBytesInCurrentIsolate(
+          framed,
+          passphrase,
+        );
+        sealed['package_kind'] = payloadKind;
+        sealed['payload_version'] = payloadVersion;
+        return sealed;
+      });
       return envelope;
     } finally {
       if (backupPath != null) {
@@ -87,7 +97,10 @@ class MemoryDataSyncService {
     final fileName = 'here_i_am_data_$stamp$fileExtension';
     final outputPath = path.join(dir.path, fileName);
     final tempPath = path.join(dir.path, '.$fileName.tmp');
-    await File(tempPath).writeAsString(jsonEncode(envelope), flush: true);
+    // Serializing a ~100MB base64 envelope is seconds of CPU; keep it off the
+    // UI isolate.
+    final json = await Isolate.run(() => jsonEncode(envelope));
+    await File(tempPath).writeAsString(json, flush: true);
     final target = File(outputPath);
     if (await target.exists()) await target.delete();
     await File(tempPath).rename(outputPath);
@@ -99,10 +112,14 @@ class MemoryDataSyncService {
     required String passphrase,
     void Function(String status)? onProgress,
   }) async {
-    final raw = await File(packagePath).readAsString();
     final Map<String, dynamic> envelope;
     try {
-      envelope = (jsonDecode(raw) as Map).cast<String, dynamic>();
+      // Reading + parsing a ~100MB package is seconds of CPU; keep it off the
+      // UI isolate.
+      envelope = await Isolate.run(() async {
+        final raw = await File(packagePath).readAsString();
+        return (jsonDecode(raw) as Map).cast<String, dynamic>();
+      });
     } catch (_) {
       throw const ConfigSyncFormatException('not a valid data package');
     }
@@ -230,12 +247,18 @@ class MemoryDataSyncService {
 
   static const _autoCloudSyncInterval = Duration(hours: 24);
 
+  static bool _autoUploadInFlight = false;
+
   /// Upload an encrypted data snapshot to S3 when conditions are met:
   /// cloud sync is enabled, ≥24 h since last upload, passphrase and S3
   /// credentials are present, and the source data fingerprint changed.
   ///
   /// Fire-and-forget safe: exceptions are logged, not rethrown.
   static Future<void> maybeAutoUploadToCloud() async {
+    // The snapshot pipeline can take minutes on slow devices. Resume and the
+    // foreground task can both trigger it; never stack concurrent uploads.
+    if (_autoUploadInFlight) return;
+    _autoUploadInFlight = true;
     try {
       final userId = await UserStorage.getUserId();
       if (userId == null || userId.isEmpty) return;
@@ -284,6 +307,8 @@ class MemoryDataSyncService {
     } catch (e, stack) {
       _logger.warning('Auto cloud sync failed', e, stack);
       // Fire-and-forget: don't rethrow, don't block the app.
+    } finally {
+      _autoUploadInFlight = false;
     }
   }
 

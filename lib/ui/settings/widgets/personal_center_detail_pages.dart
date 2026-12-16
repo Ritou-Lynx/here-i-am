@@ -16,6 +16,8 @@ import 'package:memex/data/services/live_voice/gemini_voice_catalog.dart';
 import 'package:memex/data/services/live_voice/live_voice_probe.dart';
 import 'package:memex/data/services/live_voice/live_voice_provider.dart';
 import 'package:memex/data/services/live_voice/live_voice_settings.dart';
+import 'package:memex/data/services/live_voice/moss_live_voice.dart';
+import 'package:memex/data/services/live_voice/step_audio_protocol.dart';
 import 'package:memex/data/services/sleep_nudge/sleep_nudge_policy.dart';
 import 'package:memex/data/services/sleep_nudge/sleep_nudge_store.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
@@ -561,13 +563,19 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
   final _homeTurboUrlController = TextEditingController();
   final _gptLiveKeyController = TextEditingController();
   final _geminiKeyController = TextEditingController();
+  final _stepKeyController = TextEditingController();
+  final _stepVoiceController = TextEditingController();
+  bool _stepUsePlan = false;
   final _mossKeyController = TextEditingController();
+  final _mossVoiceIdController = TextEditingController();
+  final _mossVoiceIdFocus = FocusNode();
   final _haruKeyController = TextEditingController();
   final _haruBaseController = TextEditingController();
   final _gptLiveExtraController = TextEditingController();
   final _gptLiveIdleController = TextEditingController();
   GptLiveCallRecord? _gptLiveLastCall;
   LiveVoiceProvider _liveProvider = LiveVoiceProvider.gptLive;
+  LiveVoiceProvider get _liveRoute => _liveProvider.withStepPlan(_stepUsePlan);
   String _gptLiveVoice = GptLiveProtocol.defaultVoice;
   String _gptLiveDelegateModel = GptLiveProtocol.clientDelegationMode;
   CallEngine _callEngine = CallEngine.gptLive;
@@ -585,6 +593,8 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
   List<VoiceCallSession> _callHealth = const [];
   String? _provider;
   String? _geminiVoice;
+  MossVoiceOption _mossOption = MossVoiceOption.serverDefault;
+  bool _showMossIdError = false;
   String? _haruReferencePath;
   String _haruLanguage = 'en';
   bool _haruRecording = false;
@@ -592,6 +602,7 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
   Timer? _haruRecTimer;
   String? _liveProbeResult;
   bool _liveProbeTesting = false;
+  int _liveProbeRevision = 0;
   List<GeminiVoiceOption>? _geminiVoices;
   bool _geminiVoicesLoading = false;
   String? _geminiVoicesError;
@@ -628,6 +639,10 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
       LiveVoiceSettings.getHaruBaseUrl(),
       LiveVoiceSettings.getHaruReferencePath(),
       LiveVoiceSettings.getHaruLanguage(),
+      LiveVoiceSettings.getMossVoice(),
+      LiveVoiceSettings.getStepApiKey(),
+      LiveVoiceSettings.getStepVoice(),
+      LiveVoiceSettings.getStepUsePlan(),
     ]);
     if (!mounted) return;
     _elevenLabsController.text = values[1] as String? ?? '';
@@ -645,7 +660,7 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     _gptLiveIdleController.text = (values[12] as int).toString();
     _gptLiveDelegateModel = values[13] as String;
     _callEngine = values[14] as CallEngine;
-    _liveProvider = values[15] as LiveVoiceProvider;
+    _liveProvider = (values[15] as LiveVoiceProvider).modelSelection;
     _geminiKeyController.text = values[16] as String? ?? '';
     _mossKeyController.text = values[17] as String? ?? '';
     _geminiVoice = values[18] as String?;
@@ -653,6 +668,14 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     _haruBaseController.text = values[20] as String? ?? '';
     _haruReferencePath = values[21] as String?;
     _haruLanguage = values[22] as String;
+    final mossVoice = values[23] as MossLiveVoice;
+    _mossOption = mossVoice.option;
+    if (_mossOption == MossVoiceOption.custom) {
+      _mossVoiceIdController.text = mossVoice.id!;
+    }
+    _stepKeyController.text = values[24] as String? ?? '';
+    _stepVoiceController.text = values[25] as String? ?? '';
+    _stepUsePlan = values[26] as bool;
     _callHealth = await VoiceCallHealth.instance.load();
     await _loadNudge();
     if (!mounted) return;
@@ -714,7 +737,11 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     _homeTurboUrlController.dispose();
     _gptLiveKeyController.dispose();
     _geminiKeyController.dispose();
+    _stepKeyController.dispose();
+    _stepVoiceController.dispose();
     _mossKeyController.dispose();
+    _mossVoiceIdController.dispose();
+    _mossVoiceIdFocus.dispose();
     _haruKeyController.dispose();
     _haruBaseController.dispose();
     _haruRecTimer?.cancel();
@@ -730,17 +757,31 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     setState(() => _provider = provider);
   }
 
+  MossLiveVoice? _readMossVoice() {
+    final voice = MossLiveVoice.resolve(_mossOption, _mossVoiceIdController.text);
+    if (voice == null && _liveProvider == LiveVoiceProvider.mossLive) {
+      setState(() => _showMossIdError = true);
+      _mossVoiceIdFocus.requestFocus();
+    }
+    return voice;
+  }
+
   Future<void> _save() async {
+    final mossVoice = _readMossVoice();
+    if (_liveProvider == LiveVoiceProvider.mossLive && mossVoice == null) return;
     await HomeTurboTtsService.saveUrl(_homeTurboUrlController.text);
     await GptLiveSettings.setApiKey(_gptLiveKeyController.text);
     await LiveVoiceSettings.setGeminiApiKey(_geminiKeyController.text);
+    await LiveVoiceSettings.setStepApiKey(_stepKeyController.text);
+    await LiveVoiceSettings.setStepVoice(_stepVoiceController.text);
     await LiveVoiceSettings.setMossApiKey(_mossKeyController.text);
     await LiveVoiceSettings.setHaruApiKey(_haruKeyController.text);
     await LiveVoiceSettings.setHaruBaseUrl(_haruBaseController.text);
     await LiveVoiceSettings.setHaruReferencePath(_haruReferencePath);
     await LiveVoiceSettings.setHaruLanguage(_haruLanguage);
     await LiveVoiceSettings.setGeminiVoice(_geminiVoice);
-    await LiveVoiceSettings.setProvider(_liveProvider);
+    if (mossVoice != null) await LiveVoiceSettings.setMossVoice(mossVoice);
+    await LiveVoiceSettings.setProvider(_liveRoute, stepUsePlan: _stepUsePlan);
     await GptLiveSettings.setVoice(_gptLiveVoice);
     await GptLiveSettings.setExtraInstructions(_gptLiveExtraController.text);
     await GptLiveSettings.setIdleHangupMinutes(
@@ -862,26 +903,46 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
     if (mounted) _showSaved(context, '通话体检已复制');
   }
 
-  /// 用输入框里还没保存的密钥连一次：只做握手，不通话、不占麦克风。
+  void _invalidateLiveProbe() {
+    _liveProbeRevision++;
+    _liveProbeResult = null;
+  }
+
+  TextEditingController get _liveKeyController => switch (_liveProvider) {
+        LiveVoiceProvider.gptLive => _gptLiveKeyController,
+        LiveVoiceProvider.geminiLive => _geminiKeyController,
+        LiveVoiceProvider.mossLive => _mossKeyController,
+        LiveVoiceProvider.stepAudio ||
+        LiveVoiceProvider.stepAudio25 ||
+        LiveVoiceProvider.stepAudio25Plan => _stepKeyController,
+        LiveVoiceProvider.haruLive => _haruKeyController,
+      };
+
+  void _onProbeInputChanged(String _) {
+    if (_liveProbeTesting || _liveProbeResult != null) {
+      setState(_invalidateLiveProbe);
+    }
+  }
+
+  /// 用当前密钥和页面上未保存的 MOSS / StepAudio 音色测试，不占麦克风。
   Future<void> _testLiveVoice() async {
-    final key = switch (_liveProvider) {
-      LiveVoiceProvider.gptLive => _gptLiveKeyController.text,
-      LiveVoiceProvider.geminiLive => _geminiKeyController.text,
-      LiveVoiceProvider.mossLive => _mossKeyController.text,
-      LiveVoiceProvider.haruLive => _haruKeyController.text,
-    };
+    final mossVoice = _readMossVoice();
+    if (_liveProvider == LiveVoiceProvider.mossLive && mossVoice == null) return;
+    final revision = _liveProbeRevision;
     setState(() {
       _liveProbeTesting = true;
       _liveProbeResult = null;
     });
     final result = await LiveVoiceProbe.run(
-      provider: _liveProvider,
-      apiKey: key,
+      provider: _liveRoute,
+      apiKey: _liveKeyController.text,
+      mossVoice: mossVoice,
+      stepVoice: _stepVoiceController.text.trim(),
     );
     if (!mounted) return;
     setState(() {
       _liveProbeTesting = false;
-      _liveProbeResult = result.summary;
+      if (revision == _liveProbeRevision) _liveProbeResult = result.summary;
     });
   }
 
@@ -976,6 +1037,56 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
             (option.description?.toLowerCase().contains(query) ?? false))
           option,
     ];
+  }
+
+  Widget _buildStepVoiceSection() {
+    final controller = _stepVoiceController;
+    const defaultVoice = StepAudioProtocol.defaultVoice;
+    const presets = {
+      'wenrounansheng': '温柔男声',
+      'cixingnansheng': '磁性男声',
+      defaultVoice: '经典女声',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          key: const ValueKey('step-voice'),
+          controller: controller,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: _onProbeInputChanged,
+          decoration: const InputDecoration(
+            labelText: '阶跃星辰音色 ID',
+            hintText: defaultVoice,
+            helperText: '选下方音色或粘贴阶跃星辰的音色 ID。留空使用经典女声。点「测试连接」确认可用后保存。',
+            helperMaxLines: 5,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: controller,
+          builder: (context, value, child) {
+            final id = value.text.trim();
+            return Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final preset in presets.entries)
+                  ChoiceChip(
+                    label: Text(preset.value),
+                    selected: (id.isEmpty ? defaultVoice : id) == preset.key,
+                    onSelected: (_) {
+                      controller.text = preset.key;
+                      _onProbeInputChanged(preset.key);
+                    },
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
   }
 
   Widget _buildGeminiVoiceSection(BuildContext context) {
@@ -1246,11 +1357,14 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                   isExpanded: true,
                   decoration: const InputDecoration(labelText: '全双工模型'),
                   items: [
-                    for (final provider in LiveVoiceProvider.values)
+                    for (final provider in LiveVoiceProvider.values
+                        .where((p) => p == p.modelSelection))
                       DropdownMenuItem(
                         value: provider,
                         child: Text(
-                          '${provider.label}（${provider.modelId}）',
+                          provider.isStepAudio
+                              ? provider.label
+                              : '${provider.label}（${provider.modelId}）',
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
@@ -1259,7 +1373,7 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                     if (value == null) return;
                     setState(() {
                       _liveProvider = value;
-                      _liveProbeResult = null;
+                      _invalidateLiveProbe();
                     });
                   },
                 ),
@@ -1290,24 +1404,92 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                   },
                 ),
                 const SizedBox(height: 12),
+                if (_liveProvider.isStep25)
+                  SwitchListTile(
+                    key: const ValueKey('step-use-plan'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('使用订阅套餐'),
+                    subtitle: Text(_stepUsePlan
+                        ? '只用 Step Plan 额度。额度不足时停止，不扣账户余额。'
+                        : '按 Token 从账户余额扣费。'),
+                    value: _stepUsePlan,
+                    onChanged: (enabled) => setState(() {
+                      _stepUsePlan = enabled;
+                      _invalidateLiveProbe();
+                    }),
+                  ),
                 TextField(
-                  key: ValueKey('live-key-$_liveProvider'),
-                  controller: switch (_liveProvider) {
-                    LiveVoiceProvider.gptLive => _gptLiveKeyController,
-                    LiveVoiceProvider.geminiLive => _geminiKeyController,
-                    LiveVoiceProvider.mossLive => _mossKeyController,
-                    LiveVoiceProvider.haruLive => _haruKeyController,
-                  },
+                  key: ValueKey(_liveProvider.isStepAudio
+                      ? 'live-key-${LiveVoiceProvider.stepAudio}'
+                      : 'live-key-$_liveProvider'),
+                  onChanged: _onProbeInputChanged,
+                  controller: _liveKeyController,
                   obscureText: true,
                   decoration: InputDecoration(
                     labelText: switch (_liveProvider) {
                       LiveVoiceProvider.gptLive => 'OpenAI API Key',
                       LiveVoiceProvider.geminiLive => 'Gemini API Key',
                       LiveVoiceProvider.mossLive => 'MOSS API Key',
+                      LiveVoiceProvider.stepAudio ||
+                      LiveVoiceProvider.stepAudio25 ||
+                      LiveVoiceProvider.stepAudio25Plan => '阶跃星辰 API Key',
                       LiveVoiceProvider.haruLive => 'Haru API Key（platform 控制台创建）',
                     },
                   ),
                 ),
+                if (_liveProvider.isStepAudio) ...[
+                  const SizedBox(height: 12),
+                  _buildStepVoiceSection(),
+                ],
+                if (_liveProvider == LiveVoiceProvider.mossLive) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<MossVoiceOption>(
+                    initialValue: _mossOption,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'MOSS 通话音色',
+                      helperText: '保存后，下次通话生效。',
+                      helperMaxLines: 2,
+                    ),
+                    items: [
+                      for (final voice in MossVoiceOption.values)
+                        DropdownMenuItem(
+                          value: voice,
+                          child: Text(voice.label, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (voice) {
+                      if (voice == null || voice == _mossOption) return;
+                      setState(() {
+                        _mossOption = voice;
+                        _showMossIdError = false;
+                        _invalidateLiveProbe();
+                      });
+                    },
+                  ),
+                  if (_mossOption == MossVoiceOption.custom) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const ValueKey('moss-voice-id'),
+                      controller: _mossVoiceIdController,
+                      focusNode: _mossVoiceIdFocus,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        labelText: 'MOSS Voice ID',
+                        hintText: '粘贴音色库里的 ID',
+                        helperText: '点「测试连接」确认当前账号能否使用这个音色。',
+                        helperMaxLines: 3,
+                        errorText: _showMossIdError ? '请填写有效的 Voice ID' : null,
+                        errorMaxLines: 2,
+                      ),
+                      onChanged: (_) => setState(() {
+                        _showMossIdError = false;
+                        _invalidateLiveProbe();
+                      }),
+                    ),
+                  ],
+                ],
                 const SizedBox(height: 12),
                 Row(
                   children: [
@@ -1327,13 +1509,6 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                 if (_liveProvider == LiveVoiceProvider.geminiLive) ...[
                   const SizedBox(height: 12),
                   _buildGeminiVoiceSection(context),
-                ],
-                if (_liveProvider == LiveVoiceProvider.mossLive) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'MOSS Live 的音色由模型固定，上游不接受音色参数（传了会直接断开），所以这里没有声音可选。',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
                 ],
                 if (_liveProvider == LiveVoiceProvider.haruLive) ...[
                   const SizedBox(height: 12),
@@ -1474,6 +1649,10 @@ class _VoicePlaybackSettingsPageState extends State<VoicePlaybackSettingsPage> {
                         '加在 systemInstruction 末尾，不写进最近聊天',
                       LiveVoiceProvider.mossLive =>
                         '加在 instructions 末尾，不写进人设 persona.prompt',
+                      LiveVoiceProvider.stepAudio ||
+                      LiveVoiceProvider.stepAudio25 ||
+                      LiveVoiceProvider.stepAudio25Plan =>
+                        '加在 instructions 末尾，和林埃身份写在同一段',
                       LiveVoiceProvider.haruLive =>
                         '写进角色卡【情境】末尾，不另开字段',
                     },

@@ -52,6 +52,22 @@ void main() {
     });
   }
 
+  testWidgets('通话计时栏显示阶跃等待或断流，静音后仅提示静音', (tester) async {
+    final call = _FakeCall()..stepStatus = '等待阶跃回复 10 秒';
+    await openCall(tester, call);
+    expect(find.textContaining('等待阶跃回复 10 秒'), findsOneWidget);
+    call.stepStatus = '麦克风数据中断';
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('麦克风数据中断'), findsOneWidget);
+    call.muted = true;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('麦克风数据中断'), findsNothing);
+    expect(find.textContaining(' · 已静音'), findsOneWidget);
+    expect(call.hangUps, 0);
+    call.finish();
+    await waitEndCard(tester);
+  });
+
   testWidgets('服务端结束后自动回聊天，重复通知只退一层', (tester) async {
     final call = _FakeCall();
     final observer = _NavigationObserver();
@@ -219,6 +235,8 @@ class _FakeCall extends GptLiveCall {
   final bool failBeforeConnecting;
   final Future<void>? hangUpCompletion;
   int hangUps = 0;
+  @override
+  String? stepStatus;
 
   @override
   Future<void> start() async {

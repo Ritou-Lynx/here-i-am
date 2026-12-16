@@ -199,7 +199,9 @@ class _GptLiveCallScreenState extends State<GptLiveCallScreen> {
       case GptLiveCallPhase.connecting:
         return '正在接通…';
       case GptLiveCallPhase.live:
-        return '${formatCallClock(_elapsed)}${_call.muted ? ' · 已静音' : ''}';
+        final hint = _call.muted ? '已静音' : _call.stepStatus;
+        final clock = formatCallClock(_elapsed);
+        return hint == null ? clock : '$clock · $hint';
       case GptLiveCallPhase.ending:
         return '正在挂断…';
       case GptLiveCallPhase.ended:

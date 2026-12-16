@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,11 +13,19 @@ class _FakeOutput implements PcmOutput {
   var available = true;
 
   @override
-  Future<bool> probe() async => available;
+  Future<bool> probe() async {
+    probes++;
+    return probeGate?.future ?? available;
+  }
+
+  int probes = 0;
+  Completer<bool>? probeGate;
+  Completer<void>? openGate;
 
   @override
   Future<void> open(int sampleRate) async {
     opened++;
+    await openGate?.future;
   }
 
   @override
@@ -35,6 +44,43 @@ class _FakeOutput implements PcmOutput {
 
 void main() {
   const settle = Duration(milliseconds: 60);
+
+  test('首包探测期间连续到达多块也只用同一个原生播放器', () async {
+    final output = _FakeOutput()..probeGate = Completer<bool>();
+    final player = PcmChunkPlayer(output: output);
+    addTearDown(player.dispose);
+    final writes = [
+      for (var i = 1; i <= 3; i++)
+        player.enqueue(PcmPlaybackChunk(pcm: Uint8List(4)..first = i, sampleRate: 24000))
+    ];
+    output.probeGate!.complete(true);
+    await Future.wait(writes);
+    expect(output.probes, 1);
+    expect(output.opened, 1);
+    expect(output.writes.map((pcm) => pcm.first), [1,2,3]);
+  });
+
+  test('探测和打开播放流期间的插话清掉旧音频，下一轮可以继续播放', () async {
+    final output = _FakeOutput()..probeGate = Completer<bool>()..openGate = Completer<void>();
+    final player = PcmChunkPlayer(output: output);
+    addTearDown(player.dispose);
+    Future<void> send(int n) => player.enqueue(PcmPlaybackChunk(
+      pcm: Uint8List(4)..first = n, sampleRate: 24000));
+    final first = send(1);
+    await player.stop();
+    output.probeGate!.complete(true);
+    await first;
+    expect(output.opened,0);
+    final second = send(2);
+    await Future<void>.delayed(Duration.zero);
+    expect(output.opened,1);
+    await player.stop();
+    final third = send(3);
+    output.openGate!.complete();
+    await Future.wait([second,third]);
+    expect(output.opened,2);
+    expect(output.writes.map((pcm)=>pcm.first),[3]);
+  });
 
   test('有原生流通道时按帧对齐回执，没播到就不回', () async {
     final output = _FakeOutput();

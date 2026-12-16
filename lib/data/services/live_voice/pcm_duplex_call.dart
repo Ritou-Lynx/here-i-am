@@ -18,8 +18,9 @@ import 'moss_live_protocol.dart';
 import 'moss_live_voice.dart';
 import 'moss_tool_harness.dart';
 import 'pcm_chunk_player.dart';
+import 'step_audio_protocol.dart';
 
-/// Gemini Live 4 / MOSS Live 的通话连接：WebSocket 传 PCM，人设按各自字段注入。
+/// Gemini Live 4 / MOSS Live / StepAudio 的通话连接：WebSocket 传 PCM，人设按各自字段注入。
 class PcmDuplexCall {
   PcmDuplexCall({
     required this.provider,
@@ -32,6 +33,7 @@ class PcmDuplexCall {
     required this.onRemoteClose,
     this.voiceName,
     this.mossVoice = MossLiveVoice.serverDefault,
+    this.stepConnect = StepAudioProtocol.connect,
     this.onActivity,
     this.player,
     this.recorder,
@@ -47,14 +49,16 @@ class PcmDuplexCall {
   final LiveVoiceIdentity identity;
   final List<GptLiveHistoryMessage> history;
 
-  /// Gemini 的音色名；空表示用模型默认声音。
+  /// Gemini 与阶跃各自保存的音色名，由拨号入口按模型选择。
   final String? voiceName;
   final MossLiveVoice mossVoice;
+  final StepAudioConnector stepConnect;
   final void Function({
     required bool fromUser,
     required String text,
     required bool replace,
     required bool forceNew,
+    int? turnOrder,
   }) onTranscript;
   final void Function() onLive;
   final void Function(String message) onFailed;
@@ -89,6 +93,9 @@ class PcmDuplexCall {
   var _modelTurnTranscriptSeen = false;
   var _lastUserActivityMs = -10000;
   var _lastModelActivityMs = -10000;
+  String? _lastMossAction;
+  String? _lastMossError;
+  String? _mossCloseReason;
   var _mossNoisyEvents = 0;
   var _muted = false;
   var _speakerOn = true;
@@ -110,6 +117,37 @@ class PcmDuplexCall {
     onReady: _completeReady,
     onError: (message) => _failReady(GptLiveException('moss', message)),
   );
+  late final _stepSession = StepAudioSession(
+    provider: provider,
+    instructions: LiveVoicePersona.stepInstructions(identity),
+    voiceName: voiceName,
+    send: _sendText,
+    onReady: _completeReady,
+    onError: (message) => _failReady(
+      GptLiveException('step_audio', message.replaceAll(apiKey, '[已隐藏]')),
+    ),
+    onTranscript: onTranscript,
+    onInterrupt: () {
+      // 自然播完后复用 AudioTrack。只有确实有待播音频才清空队列。
+      if (_stepPending == 0) return;
+      _stepGeneration++;
+      _stepPending = 0;
+      unawaited(_player?.stop());
+    },
+    onAudio: (pcm) {
+      final generation = _stepGeneration;
+      _stepPending++;
+      _liveAudioChunks++;
+      _liveAudioBytes += pcm.length;
+      unawaited(_player?.enqueue(PcmPlaybackChunk(
+        pcm: pcm,
+        sampleRate: StepAudioProtocol.sampleRate,
+        onPlayed: () {
+          if (generation == _stepGeneration) _stepPending--;
+        },
+      )));
+    },
+  );
   GptLiveException? _connectFailure;
 
   /// 通话中的现场统计，收尾时写一条汇总；明细只记前几条，免得刷屏。
@@ -129,6 +167,34 @@ class PcmDuplexCall {
   var _micGaps = 0;
   var _lastMicAt = 0;
   var _geminiNotices = 0;
+  var _stepGeneration = 0;
+  var _stepPending = 0;
+  var _afterReplyChunks = 0;
+  var _afterReplyAudible = 0;
+  final _micClock = Stopwatch()..start();
+
+  String? get stepStatus {
+    if (!provider.isStepAudio || !_live || _closed || _muted) return null;
+    if (_micClock.elapsedMilliseconds - _lastMicAt >= 3000) {
+      return '麦克风数据中断';
+    }
+    return _stepSession.waitHint;
+  }
+
+  String? get stepDiagnostics {
+    if (provider == LiveVoiceProvider.mossLive) {
+      return 'MOSS Live 1.1 · 帧=$_liveFrames 音频块=$_liveAudioChunks '
+          '收音=$_micChunks 断流=$_micGaps 最后事件=${_lastMossAction ?? '无'}'
+          '${_lastMossError != null ? ' 最近报错=$_lastMossError' : ''}'
+          '${_mossCloseReason != null ? ' 关闭原因=$_mossCloseReason' : ''}';
+    }
+    if (!provider.isStepAudio || _micSub == null) return null;
+    final tail = _micClock.elapsedMilliseconds - _lastMicAt;
+    final gaps = _micGaps + (tail > 500 ? 1 : 0);
+    return '${provider.label} · 收音 $_micChunks 块，间隔超过 500ms 共 $gaps 次。'
+        '收到首次回复音频后，未静音时收音 $_afterReplyChunks 块，其中 $_afterReplyAudible 块高于底噪参考值。'
+        '\n${_stepSession.diagnostics}';
+  }
 
   bool get muted => _muted;
   bool get hasActiveToolWork => _mossTools?.hasActiveWork ?? false;
@@ -136,7 +202,7 @@ class PcmDuplexCall {
   void _notifyActivity({required bool fromUser}) {
     final cb = onActivity;
     if (cb == null || !_live || _closed) return;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final nowMs = _micClock.elapsedMilliseconds;
     if (fromUser) {
       if (nowMs - _lastUserActivityMs < 3000) return;
       _lastUserActivityMs = nowMs;
@@ -172,32 +238,40 @@ class PcmDuplexCall {
     }
     _player = player ?? PcmChunkPlayer();
     _ready = Completer<void>();
-    final channel = provider == LiveVoiceProvider.geminiLive
-        ? IOWebSocketChannel.connect(
-            GeminiLiveProtocol.endpoint(apiKey),
-            connectTimeout: _connectTimeout,
-            pingInterval: _wsPingInterval,
-          )
-        : IOWebSocketChannel.connect(
-            MossLiveProtocol.endpoint(),
-            headers: MossLiveProtocol.headers(apiKey),
-            connectTimeout: _connectTimeout,
-            pingInterval: _wsPingInterval,
-          );
+    final channel = switch (provider) {
+      LiveVoiceProvider.stepAudio ||
+      LiveVoiceProvider.stepAudio25 ||
+      LiveVoiceProvider.stepAudio25Plan =>
+        stepConnect(StepAudioProtocol.endpoint(provider), apiKey, _connectTimeout),
+      LiveVoiceProvider.geminiLive => IOWebSocketChannel.connect(
+          GeminiLiveProtocol.endpoint(apiKey),
+          connectTimeout: _connectTimeout,
+          pingInterval: _wsPingInterval,
+        ),
+      LiveVoiceProvider.mossLive => IOWebSocketChannel.connect(
+          MossLiveProtocol.endpoint(),
+          headers: MossLiveProtocol.headers(apiKey),
+          connectTimeout: _connectTimeout,
+          pingInterval: _wsPingInterval,
+        ),
+      _ => throw const GptLiveException('wrong_provider', '不支持此通话模型'),
+    };
     _channel = channel;
     // 握手没完成时发出去的消息只会一直缓存在库里，超时也看不出所以然。
     // 这里单独盯着握手，失败就立刻报错，成功就记下来给超时文案用。
+    void socketFailed(Object error) {
+      final message = StepAudioProtocol.planError(provider, error) ??
+          LiveVoiceProbe.describeError(error);
+      _failReady(GptLiveException('socket', message));
+    }
+
     unawaited(channel.ready.then(
       (_) => _socketConnected = true,
-      onError: (Object e) => _failReady(
-        GptLiveException('socket', LiveVoiceProbe.describeError(e)),
-      ),
+      onError: socketFailed,
     ));
     _socketSub = channel.stream.listen(
       _onMessage,
-      onError: (Object e) {
-        _failReady(GptLiveException('socket', LiveVoiceProbe.describeError(e)));
-      },
+      onError: socketFailed,
       onDone: () {
         final ready = _ready;
         if (ready != null && !ready.isCompleted) {
@@ -215,6 +289,8 @@ class PcmDuplexCall {
           _live = false;
           _mossTools?.dispose();
           onRemoteClose();
+        } else if (!_closed && provider.isStepAudio) {
+          _failReady(const GptLiveException('socket_closed', '阶跃星辰在开麦前断开了连接'));
         }
       },
     );
@@ -223,7 +299,7 @@ class PcmDuplexCall {
         systemInstruction: LiveVoicePersona.geminiSystemInstruction(identity),
         voiceName: voiceName,
       )));
-    } else {
+    } else if (provider == LiveVoiceProvider.mossLive) {
       _sendEvent('attach_session', MossLiveProtocol.attachSession());
     }
     await _ready!.future.timeout(
@@ -266,6 +342,9 @@ class PcmDuplexCall {
     if (cue.isEmpty || _closed) return;
     if (provider == LiveVoiceProvider.geminiLive) {
       _sendText(GeminiLiveProtocol.textCue(cue));
+    } else if (provider.isStepAudio && _live) {
+      _sendText(StepAudioProtocol.cue(cue));
+      _sendText(StepAudioProtocol.respond());
     } else if (provider == LiveVoiceProvider.mossLive && _live) {
       _sendEvent(
         'response.create',
@@ -307,9 +386,11 @@ class PcmDuplexCall {
     if (!await mic.hasPermission()) {
       throw const GptLiveException('no_mic', '没有麦克风权限');
     }
-    final stream = await mic.startStream(const RecordConfig(
+    final stream = await mic.startStream(RecordConfig(
       encoder: AudioEncoder.pcm16bits,
-      sampleRate: GeminiLiveProtocol.inputSampleRate,
+      sampleRate: provider.isStepAudio
+          ? StepAudioProtocol.sampleRate
+          : GeminiLiveProtocol.inputSampleRate,
       numChannels: 1,
       echoCancel: true,
       noiseSuppress: true,
@@ -319,19 +400,34 @@ class PcmDuplexCall {
       audioInterruption: AudioInterruptionMode.none,
       // 采集走 VoIP 那条路：MODE_IN_COMMUNICATION + VOICE_COMMUNICATION，
       // 系统回声消除才会真的把外放的声音从麦克风里扣掉。
-      androidConfig: AndroidRecordConfig(
+      androidConfig: const AndroidRecordConfig(
         audioSource: AndroidAudioSource.voiceCommunication,
         audioManagerMode: AudioManagerMode.modeInCommunication,
       ),
     ));
+    void micStopped() {
+      if (provider.isStepAudio && !_closed) {
+        _failReady(const GptLiveException('mic_stream', '麦克风收音中断，请重新拨号。'));
+      }
+    }
+
+    _micClock.reset();
     _micSub = stream.listen((chunk) {
       if (_closed || chunk.isEmpty) return;
       _noteMicChunk(chunk);
       final pcm = _muted ? Uint8List(chunk.length) : chunk;
       if (provider == LiveVoiceProvider.geminiLive) {
         _sendText(GeminiLiveProtocol.audioEvent(pcm));
+      } else if (provider.isStepAudio) {
+        _sendText(StepAudioProtocol.audio(pcm));
       } else {
         _channel?.sink.add(MossLiveProtocol.tagAudio(pcm));
+      }
+    }, onDone: micStopped, onError: (Object error) {
+      if (provider.isStepAudio) {
+        micStopped();
+      } else {
+        _log.warning('麦克风收音出错：$error');
       }
     });
   }
@@ -339,8 +435,8 @@ class PcmDuplexCall {
   /// 麦克风现场：一直在出数据吗、中间断没断、是不是只有静音。
   /// 第二轮没反应时先看这段——上游没收到人声是最常见的原因。
   void _noteMicChunk(Uint8List chunk) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (_lastMicAt != 0 && now - _lastMicAt > 500 && _micGaps++ < 5) {
+    final now = _micClock.elapsedMilliseconds;
+    if (_micChunks > 0 && now - _lastMicAt > 500 && _micGaps++ < 5) {
       _log.warning('麦克风断了 ${now - _lastMicAt}ms 才来下一块'
           '（第 $_micChunks 块之后）');
     }
@@ -351,6 +447,12 @@ class PcmDuplexCall {
     if (peak < 200) _micSilent++;
     if (!_muted && peak >= 1200) {
       _notifyActivity(fromUser: true);
+    }
+    if (provider.isStepAudio &&
+        !_muted &&
+        _liveAudioChunks > 0) {
+      _afterReplyChunks++;
+      if (peak >= 200) _afterReplyAudible++;
     }
     if (_micChunks <= 3 || _micChunks % 50 == 0) {
       _log.info('麦克风 第 $_micChunks 块 ${chunk.length}B 峰值=$peak'
@@ -372,6 +474,16 @@ class PcmDuplexCall {
 
   void _onMessage(dynamic message) {
     if (_closed) return;
+    if (provider.isStepAudio) {
+      // 不记录含人设、转写或音频的原始帧。
+      if (_live) {
+        _liveFrames++;
+      } else {
+        _connectReceived++;
+      }
+      _stepSession.handle(message);
+      return;
+    }
     if (message is List<int>) {
       final bytes = Uint8List.fromList(message);
       if (provider != LiveVoiceProvider.geminiLive) {
@@ -470,6 +582,7 @@ class PcmDuplexCall {
       return;
     }
     _mossActions++;
+    _lastMossAction = event.action;
     final isNoisyEvent = event.audioContextEvent ||
         event.action.endsWith('.updated') ||
         event.action.endsWith('.delta');
@@ -485,6 +598,7 @@ class PcmDuplexCall {
     if (_mossHandshake.handle(event)) return;
     if (event.error != null || event.action == 'error') {
       final errText = event.error ?? _snippet(raw);
+      _lastMossError = errText;
       if (!_live || MossLiveServerEvent.isFatalMidCallError(errText)) {
         _failReady(GptLiveException(
           'moss',
@@ -551,11 +665,14 @@ class PcmDuplexCall {
     } else if (event.audioContextEvent) {
       final context = event.audioContext;
       if (context == null) {
+        // 缺 run/turn/chunk id 的回执会被上游判成 invalid_public_request，
+        // 宁可不回；日志里留一条，看上游是不是换了字段。
         if (_emptyContexts++ < 3) {
           _log.warning('MOSS 音频上下文缺 run/turn/chunk id，这一块不回执');
         }
         return;
       }
+      // 上下文先到、音频帧后到，按到达顺序配对。
       _audioContexts.add(context);
       _turnContext ??= context;
     } else if (event.action == 'response.audio.started') {
@@ -586,6 +703,7 @@ class PcmDuplexCall {
       _turnDoneSeen = true;
       _maybeSendPlaybackCompleted();
     } else if (event.closed && _live) {
+      _mossCloseReason = event.closeReason;
       _live = false;
       _mossTools?.dispose();
       onRemoteClose();
@@ -730,6 +848,8 @@ class PcmDuplexCall {
     if (provider == LiveVoiceProvider.geminiLive) {
       final voice = voiceName?.trim() ?? '';
       if (voice.isNotEmpty) parts.add('音色 $voice');
+    } else if (provider.isStepAudio) {
+      parts.add('等待 ${_stepSession.waitingFor}');
     } else {
       parts.add('卡在 ${_mossHandshake.step}');
     }
@@ -745,6 +865,10 @@ class PcmDuplexCall {
     try {
       _channel?.sink.add(payload);
     } catch (e) {
+      if (provider.isStepAudio) {
+        _failReady(const GptLiveException('step_send', '阶跃连接发送失败，请重新拨号。'));
+        return;
+      }
       _log.warning('send failed: $e');
     }
   }

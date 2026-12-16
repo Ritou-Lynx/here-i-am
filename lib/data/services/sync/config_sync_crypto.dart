@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -38,7 +39,8 @@ class ConfigSyncCrypto {
     Object? value,
     String passphrase,
   ) async {
-    return _sealPlaintext(utf8.encode(jsonEncode(value)), passphrase);
+    final plaintext = utf8.encode(jsonEncode(value));
+    return Isolate.run(() => _sealPlaintext(plaintext, passphrase));
   }
 
   /// Encrypt arbitrary bytes with the same envelope used by [seal].
@@ -50,12 +52,30 @@ class ConfigSyncCrypto {
     List<int> bytes,
     String passphrase,
   ) {
+    _checkDataPackageSize(bytes);
+    // PBKDF2 (600k iterations) + AES-GCM + base64 over a multi-MB snapshot is
+    // seconds of pure CPU. Run it off the UI isolate so input dispatch cannot
+    // time out (ANR) while a data snapshot is being sealed.
+    return Isolate.run(() => _sealPlaintext(bytes, passphrase));
+  }
+
+  /// Same as [sealBytes] but executes in the calling isolate. Only for callers
+  /// already running inside a background isolate (the data-snapshot pipeline),
+  /// to avoid spawning a second isolate and copying the payload again.
+  static Future<Map<String, dynamic>> sealBytesInCurrentIsolate(
+    List<int> bytes,
+    String passphrase,
+  ) {
+    _checkDataPackageSize(bytes);
+    return _sealPlaintext(bytes, passphrase);
+  }
+
+  static void _checkDataPackageSize(List<int> bytes) {
     if (bytes.length > maxDataPackageBytes) {
       throw const ConfigSyncFormatException(
         'data package is too large for on-device encryption',
       );
     }
-    return _sealPlaintext(bytes, passphrase);
   }
 
   static Future<Map<String, dynamic>> _sealPlaintext(
@@ -118,10 +138,26 @@ class ConfigSyncCrypto {
       passphrase,
       maxCiphertextBytes: maxCiphertextBytes,
     );
-    return Uint8List.fromList(plaintext);
+    return plaintext is Uint8List ? plaintext : Uint8List.fromList(plaintext);
   }
 
   static Future<List<int>> _openPlaintext(
+    Map<String, dynamic> envelope,
+    String passphrase, {
+    required int maxCiphertextBytes,
+  }) {
+    // base64-decode + PBKDF2 + AES-GCM decrypt of a large snapshot is seconds
+    // of pure CPU; keep it off the UI isolate (ANR).
+    return Isolate.run(
+      () => _openPlaintextCore(
+        envelope,
+        passphrase,
+        maxCiphertextBytes: maxCiphertextBytes,
+      ),
+    );
+  }
+
+  static Future<List<int>> _openPlaintextCore(
     Map<String, dynamic> envelope,
     String passphrase, {
     required int maxCiphertextBytes,

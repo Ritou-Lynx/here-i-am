@@ -126,6 +126,7 @@ class GptLiveCallRecord {
     required this.seconds,
     required this.reason,
     this.serverError,
+    this.stepDiagnostics,
   });
 
   final DateTime startedAt;
@@ -134,12 +135,14 @@ class GptLiveCallRecord {
   /// user / max_duration / screen_closed / server:<原因> / failed:<错误>
   final String reason;
   final String? serverError;
+  final String? stepDiagnostics;
 
   Map<String, dynamic> toJson() => {
         'started_at': startedAt.toIso8601String(),
         'seconds': seconds,
         'reason': reason,
         if (serverError != null) 'server_error': serverError,
+        if (stepDiagnostics != null) 'step_diagnostics': stepDiagnostics,
       };
 
   factory GptLiveCallRecord.fromJson(Map<String, dynamic> j) =>
@@ -148,6 +151,7 @@ class GptLiveCallRecord {
         seconds: (j['seconds'] as num).toInt(),
         reason: j['reason'] as String,
         serverError: j['server_error'] as String?,
+        stepDiagnostics: j['step_diagnostics'] as String?,
       );
 
   static String reasonTextFor(String reason) {
@@ -174,6 +178,7 @@ class GptLiveCallRecord {
         '${t.month}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
     final dur = '${seconds ~/ 60} 分 ${seconds % 60} 秒';
     final err = serverError == null ? '' : '；服务端报错：$serverError';
-    return '$when · $dur · $reasonText$err';
+    final stats = stepDiagnostics == null ? '' : '\n$stepDiagnostics';
+    return '$when · $dur · $reasonText$err$stats';
   }
 }

@@ -129,6 +129,7 @@ class _StreamChunkPlayer {
   var _opened = false;
   var _disposed = false;
   var _polling = false;
+  var _generation = 0;
   var _failed = false;
   var _writtenFrames = 0;
   var _playedFrames = 0;
@@ -150,11 +151,14 @@ class _StreamChunkPlayer {
       chunk.onPlayed?.call();
       return;
     }
+    final generation = _generation;
     if (_opened && chunk.sampleRate != _sampleRate) {
       _log.warning('采样率 $_sampleRate → ${chunk.sampleRate}，重开播放流');
       await _restart();
     }
+    if (_disposed || generation != _generation) return;
     await _ensureOpen(chunk.sampleRate);
+    if (_disposed || generation != _generation) return;
     if (_disposed || !_opened) {
       chunk.onPlayed?.call();
       return;
@@ -170,36 +174,36 @@ class _StreamChunkPlayer {
       await _output.write(chunk.pcm);
     } catch (e) {
       // 写不进去也回执：宁可上游以为听过了，也不能让它两秒后停发。
+      if (_disposed || generation != _generation) return;
       _log.warning('写播放流失败：$e');
       _pending.remove(entry);
       _failed = true;
       chunk.onPlayed?.call();
       return;
     }
-    _ensurePolling();
+    if (!_disposed && generation == _generation) _ensurePolling();
   }
 
   Future<void> _ensureOpen(int sampleRate) async {
     if (_opened || _failed) return;
-    final opening = _opening;
-    if (opening != null) {
-      await opening;
-      return;
-    }
-    final future = _output.open(sampleRate);
-    _opening = future;
+    await (_opening ??= _open(sampleRate, _generation));
+  }
+
+  Future<void> _open(int sampleRate, int generation) async {
     try {
-      await future;
+      await _output.open(sampleRate);
+      if (_disposed || generation != _generation) return;
       _sampleRate = sampleRate;
       _opened = true;
       _writtenFrames = 0;
       _playedFrames = 0;
       _playedBase = 0;
     } catch (e) {
+      if (_disposed || generation != _generation) return;
       _log.warning('打开播放流失败：$e');
       _failed = true;
     } finally {
-      _opening = null;
+      if (generation == _generation) _opening = null;
     }
   }
 
@@ -213,9 +217,10 @@ class _StreamChunkPlayer {
   Future<void> _pollOnce() async {
     if (_polling || _disposed || !_opened) return;
     _polling = true;
+    final generation = _generation;
     try {
       final played = await _output.playedFrames();
-      if (_disposed) return;
+      if (_disposed || generation != _generation) return;
       if (played > _playedFrames) _playedFrames = played;
       while (_pending.isNotEmpty && _pending.first.endFrame <= _playedFrames) {
         final done = _pending.removeAt(0);
@@ -260,6 +265,8 @@ class _StreamChunkPlayer {
   /// 停掉还没播的块，返回这一轮已经播出的毫秒数。
   Future<int> stop() async {
     final played = playedMs;
+    _generation++;
+    _opening = null;
     _poll?.cancel();
     _poll = null;
     _dropPending();
@@ -390,21 +397,32 @@ class PcmChunkPlayer {
 
   _StreamChunkPlayer? _stream;
   _WavChunkPlayer? _legacy;
-  var _probed = false;
+  Future<void>? _probe;
+  var _generation = 0;
+  var _disposed = false;
   var _useLegacy = false;
 
   int get playedMs => _useLegacy ? (_legacy?.playedMs ?? 0) : (_stream?.playedMs ?? 0);
 
+  Future<void> _probeOutput() async {
+    final available = await _output.probe();
+    if (_disposed) return;
+    if (available) {
+      _stream = _StreamChunkPlayer(_output);
+    } else {
+      _useLegacy = true;
+      _log.info('没有原生播放通道，退回逐块播放');
+    }
+  }
+
   Future<void> enqueue(PcmPlaybackChunk chunk) async {
+    if (_disposed) return;
     if (!_useLegacy) {
-      if (!_probed) {
-        _probed = true;
-        if (await _output.probe()) {
-          _stream = _StreamChunkPlayer(_output);
-        } else {
-          _useLegacy = true;
-          _log.info('没有原生播放通道，退回逐块播放');
-        }
+      // 同一批音频共用首次探测，避免后到的块误起 MediaPlayer 抢音频焦点。
+      if (_stream == null) {
+        final generation = _generation;
+        await (_probe ??= _probeOutput());
+        if (_disposed || generation != _generation) return;
       }
       final stream = _stream;
       if (stream != null) {
@@ -424,6 +442,7 @@ class PcmChunkPlayer {
 
   /// 停掉还没播的块，返回这一轮已经播出的毫秒数。
   Future<int> stop() async {
+    _generation++;
     final stream = _stream;
     if (!_useLegacy && stream != null) return stream.stop();
     final legacy = _legacy;
@@ -437,6 +456,8 @@ class PcmChunkPlayer {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
+    _generation++;
     await _stream?.dispose();
     await _legacy?.dispose();
     _stream = null;

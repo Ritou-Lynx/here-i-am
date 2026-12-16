@@ -25,7 +25,7 @@ import 'gpt_live_settings.dart';
 
 enum GptLiveCallPhase { idle, connecting, live, ending, ended, failed }
 
-/// 全双工通话。GPT-Live 1.1 走 WebRTC；Gemini Live 4 和 MOSS Live 走 WebSocket PCM。
+/// 全双工通话。GPT-Live 与 Haru 走 WebRTC，Gemini、MOSS 和阶跃走 WebSocket PCM。
 ///
 /// 第一版只跑在前台（通话页开着时），不进前台服务 isolate；挂断后把转写按轮写回聊天记录。
 /// 人设和最近聊天记录在建会话时注入（instructions + input）；若开启手机端委托（`client`），
@@ -76,6 +76,7 @@ class GptLiveCall extends ChangeNotifier {
   RTCPeerConnection? _pc;
   RTCDataChannel? _dc;
   PcmDuplexCall? _pcm;
+  String? _stepDiagnostics;
   HaruDuplexCall? _haru;
   MediaStream? _mic;
   Completer<void>? _closed;
@@ -86,6 +87,7 @@ class GptLiveCall extends ChangeNotifier {
   GptLiveIdleWatch? _idleWatch;
 
   String get subtitle => transcript.lastLine;
+  String? get stepStatus => _pcm?.stepStatus;
   String? get characterAvatar => _characterAvatar;
   String? get endReason => _endReason;
   String? get lastServerError => _lastServerError;
@@ -220,15 +222,18 @@ class GptLiveCall extends ChangeNotifier {
   }
 
   Future<void> _startPcm(LiveVoiceProvider provider) async {
-    final apiKey = provider == LiveVoiceProvider.geminiLive
-        ? await LiveVoiceSettings.getGeminiApiKey()
-        : await LiveVoiceSettings.getMossApiKey();
+    final apiKey = await switch (provider) {
+      LiveVoiceProvider.geminiLive => LiveVoiceSettings.getGeminiApiKey(),
+      LiveVoiceProvider.mossLive => LiveVoiceSettings.getMossApiKey(),
+      LiveVoiceProvider.stepAudio ||
+      LiveVoiceProvider.stepAudio25 ||
+      LiveVoiceProvider.stepAudio25Plan => LiveVoiceSettings.getStepApiKey(),
+      _ => throw const GptLiveException('wrong_provider', '不支持此通话模型'),
+    };
     if (apiKey == null) {
       throw GptLiveException(
         'no_api_key',
-        provider == LiveVoiceProvider.geminiLive
-            ? '先在 设置 → 语音播放 里填 Gemini API Key'
-            : '先在 设置 → 语音播放 里填 MOSS API Key',
+        '先在 设置 → 语音播放 里填 ${provider.label} 的 API Key',
       );
     }
     final idleHangupMinutes = await GptLiveSettings.getIdleHangupMinutes();
@@ -242,9 +247,14 @@ class GptLiveCall extends ChangeNotifier {
       history: provider == LiveVoiceProvider.geminiLive
           ? await _loadHistory()
           : const [],
-      voiceName: provider == LiveVoiceProvider.geminiLive
-          ? await LiveVoiceSettings.getGeminiVoice()
-          : null,
+      voiceName: switch (provider) {
+        LiveVoiceProvider.geminiLive => await LiveVoiceSettings.getGeminiVoice(),
+        LiveVoiceProvider.stepAudio ||
+        LiveVoiceProvider.stepAudio25 ||
+        LiveVoiceProvider.stepAudio25Plan =>
+          await LiveVoiceSettings.getStepVoice(),
+        _ => null,
+      },
       mossVoice: provider == LiveVoiceProvider.mossLive
           ? await LiveVoiceSettings.getMossVoice()
           : MossLiveVoice.serverDefault,
@@ -346,6 +356,7 @@ class GptLiveCall extends ChangeNotifier {
     required String text,
     required bool replace,
     required bool forceNew,
+    int? turnOrder,
   }) {
     if (text.isEmpty) return;
     _idleWatch?.recordTranscript(DateTime.now(), fromUser: fromUser);
@@ -354,6 +365,7 @@ class GptLiveCall extends ChangeNotifier {
       text: text,
       replace: replace,
       forceNew: forceNew,
+      turnOrder: turnOrder,
     );
     notifyListeners();
   }
@@ -445,6 +457,7 @@ class GptLiveCall extends ChangeNotifier {
         seconds: start == null ? 0 : DateTime.now().difference(start).inSeconds,
         reason: _endReason ?? 'unknown',
         serverError: _lastServerError,
+        stepDiagnostics: _stepDiagnostics,
       ));
     } catch (e) {
       _log.warning('record end failed: $e');
@@ -601,6 +614,7 @@ class GptLiveCall extends ChangeNotifier {
     _idleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       // Haru 一条事件都没收到时转写恒空，静音看门狗会误判整通没人说话。
       if (_haru != null && !_haru!.hasEvents) return;
+      // MOSS 的 call_timer 读秒或工具执行期间保持活跃，不在静默拉伸中途误挂断。
       if (_pcm?.hasActiveToolWork ?? false) {
         _idleWatch?.recordActivity(DateTime.now());
         return;
@@ -712,6 +726,7 @@ class GptLiveCall extends ChangeNotifier {
       }
     }
     final pcm = _pcm;
+    _stepDiagnostics ??= pcm?.stepDiagnostics;
     _pcm = null;
     if (pcm != null) {
       try {

@@ -21,6 +21,25 @@ enum LiveVoiceProvider {
     injection:
         '身份写进 persona.prompt，通话规则写进 instructions。接通后请先开口。',
   ),
+  stepAudio(
+    id: 'step_audio',
+    label: '阶跃 3.0',
+    modelId: 'stepaudio-3-realtime-preview',
+    injection: '使用中国区按量付费接口，按会话时长计费。通话发送人设和附加说明，不传此前聊天记录。',
+  ),
+  stepAudio25(
+    id: 'step_audio_25',
+    label: '阶跃 2.5',
+    modelId: 'stepaudio-2.5-realtime',
+    injection: '通话发送人设和附加说明，不传此前聊天记录。',
+  ),
+  // 保留已保存的订阅路由，设置页只列一个 2.5 模型。
+  stepAudio25Plan(
+    id: 'step_audio_25_plan',
+    label: '阶跃 2.5 · 仅订阅',
+    modelId: 'stepaudio-2.5-realtime',
+    injection: '只使用 Step Plan 订阅额度。通话发送人设和附加说明，不传此前聊天记录。',
+  ),
   haruLive(
     id: 'haru_live',
     label: 'Haru 122B',
@@ -42,6 +61,16 @@ enum LiveVoiceProvider {
 
   /// 给设置页看的人设注入说明，也是实现时要守住的字段边界。
   final String injection;
+
+  bool get isStep25 => this == stepAudio25 || this == stepAudio25Plan;
+  bool get isStepAudio => this == stepAudio || isStep25;
+
+  LiveVoiceProvider get modelSelection => isStep25 ? stepAudio25 : this;
+
+  LiveVoiceProvider withStepPlan(bool enabled) {
+    if (!isStep25) return this;
+    return enabled ? stepAudio25Plan : stepAudio25;
+  }
 
   static LiveVoiceProvider parse(String? raw) =>
       LiveVoiceProvider.values.firstWhere(

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:logging/logging.dart';
@@ -50,8 +51,10 @@ class ConfigSyncS3 {
       );
     }
 
-    final bytes = utf8.encode(jsonEncode(envelope));
-    final stream = Stream<Uint8List>.value(Uint8List.fromList(bytes));
+    // jsonEncode + utf8.encode of a ~100MB base64 envelope is seconds of CPU;
+    // keep it off the UI isolate so uploads cannot ANR the app.
+    final bytes = await Isolate.run(() => utf8.encode(jsonEncode(envelope)));
+    final stream = Stream<Uint8List>.value(bytes);
 
     final etag = await minio.putObject(
       config.bucket,
@@ -99,11 +102,15 @@ class ConfigSyncS3 {
       chunks.add(chunk);
     }
     final allBytes = chunks.expand((c) => c).toList();
-    final json = utf8.decode(allBytes);
 
     final Map<String, dynamic> envelope;
     try {
-      envelope = jsonDecode(json) as Map<String, dynamic>;
+      // utf8.decode + jsonDecode of a ~100MB package is seconds of CPU; keep
+      // it off the UI isolate.
+      envelope = await Isolate.run(() {
+        final json = utf8.decode(allBytes);
+        return jsonDecode(json) as Map<String, dynamic>;
+      });
     } on FormatException {
       throw const ConfigSyncS3Exception(
         'Downloaded file is not a valid encrypted package.',

@@ -441,8 +441,23 @@ class GptLiveTranscript {
     required String text,
     bool forceNew = false,
     bool replace = false,
+    int? turnOrder,
   }) {
     if (text.isEmpty) return;
+    // 阶跃用户转写可能晚于回复首字，仍然要回填到原来的话轮。
+    if (turnOrder != null) {
+      final index = turns.lastIndexWhere((t) => (t.order ?? -1) <= turnOrder);
+      if (index < 0 || turns[index].order != turnOrder) {
+        turns.insert(index + 1,
+            GptLiveTurn(fromUser: fromUser, at: DateTime.now(), order: turnOrder)
+              ..text.write(text));
+      } else {
+        turns[index].text
+          ..clear()
+          ..write(text);
+      }
+      return;
+    }
     final same = !forceNew &&
         turns.isNotEmpty &&
         turns.last.fromUser == fromUser;
@@ -478,7 +493,8 @@ class GptLiveTranscript {
 }
 
 class GptLiveTurn {
-  GptLiveTurn({required this.fromUser, required this.at});
+  GptLiveTurn({required this.fromUser, required this.at, this.order});
+  final int? order;
   final bool fromUser;
   final DateTime at;
   final StringBuffer text = StringBuffer();
