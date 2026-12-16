@@ -1,3 +1,11 @@
+## 2026-12-16 分支整合：watchout-m2 × 耳机路由修复合并（codex/integrate-voice-20261216）
+- 背景：MOSS/watchout 修复与通话中耳机插拔修复分别在两条任务分支开发，手机上的 watchout-m2 包缺耳机修复。以 `codex/watchout-m2-20261213`（f49b163b）为底合入 `codex/headset-route-20261216`（dd27799b），两者同基线 `origin/v3-lab`（42000572）；`codex/watchout-coach-plan-20261213` 已完全包含于 watchout-m2。
+- 冲突 3 处已解：`gpt_live_call.dart` 同时保留「挂断/断线先 `ensurePersisted()` 写库」与「Android 扬声器走 `audio_route` 通道 + `setCallActive` 钩子」；DEVLOG 与项目当前态保留双方记录。安装脚本自动合并为 debug + `am start`（不碰自动旋转）。
+- 验证：相关路径 analyze 无问题；Dart 162 项全过（gpt_live / live_voice / watchout / file_logger / 通话页 / 看护设置面板 / 守护测试）；Kotlin `CallAudioRoutePolicyTest` 7/7。真机插拔与 MOSS 稳定性属 L3，待实测。
+- 主目录未提交 WIP（StepAudio provider、同步 Isolate 优化、语音设置 UI 等）是比本整合更新的增量，未纳入本次合并，主目录未触碰。未合入 `v3-lab`。
+
+---
+
 ## 2026-12-16 MOSS Live 1.1 通话稳定性与转写修复 + Release 包 ADB 日志直读
 - 防误挂断与保活：`MossLiveHandshake` 在真实通话接通后不再将非致命 `error` 一刀切判为断连（仅鉴权/额度/会话失效才中断，普通协议碰撞记警告保活）；MOSS/Gemini WebSocket 补 `20s` `pingInterval` 心跳；静音看门狗接入音频收发、麦克风人声峰值及 `call_timer` 读秒活跃态防误杀；解除 MOSS 控制事件 40 条日志上限；`build.gradle.kts` 禁用 AGP 增量 JNI 合并缓存防止打包陈旧 `libapp.so`。
 - 转写防覆盖与退页必现：修复 `_onMoss` 漏重置 `_userTurnOpen`/`_modelTurnOpen` 导致同方连续两轮发言后句覆盖前句的问题，补齐 MOSS 1.1 `audio_transcript.delta/done` 与 `response.done` 文本兜底；`GptLiveCall` 在挂断、异常断线或退页时立即并发落库 `ensurePersisted()`，消除退回聊天页查库早于写库的空白竞态。
@@ -15,6 +23,17 @@
 - 跨 Isolate 原子提醒引擎：新增 `lib/data/services/watchout/`（`watchout_models.dart` / `watchout_store.dart` / `watchout_engine.dart` / `watchout_companion_service.dart`），统一 04:00 日界，汇合大纲定时/清单节点、MCP 饮食 `absence_check`、临时待办 `due_at`、`every: "40m"` 久坐循环与情境教训（前台包名白名单冷却 + `time`/`days` 周期提醒）；实现 A（18 分钟升级 `CallkitService` 来电 + 一次性通话简报 + 每日/昼夜频控）、B（最多 1 次复提，永不来电）、C（单次轻提醒）及 `quiet`/`sleep` 静默回普通态合并摘要，接入 `CompanionTaskHandler` 前台服务心跳与线控语音完成钩子。
 - Android 原生音频通道与自适应投递：新增 `WatchoutPlatformChannelHandler.kt`（同时挂载主 Activity 与常驻后台 Isolate 引擎，支持有线/USB/蓝牙耳机探测、`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` 压低音乐播报及 `UsageStatsManager` 白名单包名命中）；`WatchoutDeliveryRouter` 按耳机压音播报 / 居家轻声外放 / 外出纯震动通知自适应路由，并支持通知栏“已完成 / 推迟20分钟”免解锁后台直执与“我的 → 随身看护（Watch-out）”设置面板。
 - MCP 定时情境教训与 MOSS Live 1.1 原生工具秒表：`watchout_lesson` 新增轻量周期 `time`/`days` 并通过 `watchout_today.active_lessons` 下发；新增 `MossToolHarness` 接入 MOSS Live 1.1 原生 `i_query`、`i_action`、`coros_query` 与真秒表 `call_timer`（严格遵循两步回传握手与 `call_id` 幂等防重，读秒拉伸/平板支撑由 Dart `Timer` 到点触发 `response.create` 自然报时）。新 MCP 候选 `server.mjs` `930365da`（`oauth.mjs` `ac7106c4`）。
+---
+
+## 2026-12-16 通话中插耳机不再外放：原生路由跟随插拔（codex/headset-route-20261216）
+- 起因：全双工语音通话中途插入耳机，声音仍走外放。根因：API 31+ 开 call 时 `setCommunicationDevice` 显式钉住内置扬声器，后插耳机不会自动改路由；WebRTC 路径（GPT-Live/Haru）还直接用 `Helper.setSpeakerphoneOn` 无条件强开外放。
+- 原生：`AudioRouteChannelHandler` 在 `setCallActive` 生命周期内注册 `AudioDeviceCallback`——通话中插入有线/USB/蓝牙耳机即切换通信设备（选不中则清钉住交回系统），拔光外部输出恢复用户外放/听筒偏好，挂断 `clearCommunicationDevice`。决策抽为纯逻辑 `CallAudioRoutePolicy`（有线 > USB > 蓝牙优先）。
+- Dart：GPT-Live/Haru 的扬声器控制 Android 统一走 `audio_route` 通道；GPT-Live WebRTC 补 `setCallActive(true/false)` 钩子。PCM（Gemini/MOSS）与半双工全局通话原已走该通道，自动受益。
+- 验证：Kotlin 单测 7/7 过（`testHereIAmV3DebugUnitTest`，含主源码编译）；改动 Dart 路径 analyze 无问题；`gpt_live` + `live_voice` + 通话页 96 例全过；守护测试过。真机插拔属 L3，待用户实测。
+- 已按用户授权 commit 并 push（`54bbb4c2`），hereIAmV3 debug 覆盖安装到手机（RFCWC01PBKK）并冷启动正常；APK SHA-256 `c63e51c10a94c744fb0849fd9210bf71b043a22b2499237de58d6ce5d3ff9cab`。此包基于 `origin/v3-lab`（42000572）加本修复，比手机上旧包新得多。
+- 基线 `origin/v3-lab`（42000572），独立 worktree 开发，未合入；主目录进行中的 watchout 改动未触碰。
+- 顺带修安装脚本：`install_hereiam_v3.ps1` 原用 `adb shell monkey` 拉起应用，monkey 退出时无条件 `thawRotation` 会把系统自动旋转开关打开（每次装机后手机自动旋转被开启的根因）；改用 `am start -n` 直接启动 MainActivity，不碰旋转设置。
+- 重装纠偏：首次装机基于已提交 `v3-lab`，把手机上只存在于主目录未提交改动里的 MOSS 1.1 / StepAudio 等功能回退了。已把主目录未提交改动原样搬入 worktree（主目录未动）、叠加本修复重新构建覆盖安装（135 项相关测试全过），MOSS 1.1 恢复；用 `am start` 拉起后系统自动旋转保持关闭。APK SHA-256 `94a576e217e5556004298d9128f8817c402739380819ebc891ff357553902897`。worktree 工作区现含主目录 WIP 副本，只作构建沙箱，不提交；远端分支仍只含本修复。
 
 ---
 

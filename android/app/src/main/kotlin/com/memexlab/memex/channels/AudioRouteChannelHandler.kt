@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
@@ -59,7 +60,7 @@ class AudioRouteChannelHandler(private val context: Context) {
                         "setCallActive" -> {
                             val active = (call.arguments as? Map<*, *>)?.get("active") as? Boolean
                                 ?: false
-                            MediaButtonBridge.setCallActive(active)
+                            handler.setCallActive(active)
                             result.success(true)
                         }
                         else -> result.notImplemented()
@@ -90,7 +91,103 @@ class AudioRouteChannelHandler(private val context: Context) {
     private val audioManager: AudioManager?
         get() = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    private var callActive = false
+    private var speakerRequested = true
+    private var deviceCallback: AudioDeviceCallback? = null
+
+    fun setCallActive(active: Boolean) {
+        MediaButtonBridge.setCallActive(active)
+        if (active == callActive) return
+        callActive = active
+        val manager = audioManager ?: return
+        try {
+            if (active) {
+                val callback = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                        onDevicesAdded(addedDevices)
+                    }
+
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                        onDevicesRemoved(removedDevices)
+                    }
+                }
+                deviceCallback = callback
+                manager.registerAudioDeviceCallback(callback, null)
+            } else {
+                deviceCallback?.let { manager.unregisterAudioDeviceCallback(it) }
+                deviceCallback = null
+                // 显式选中的通信设备会压住系统默认路由；通话结束必须清掉，
+                // 否则下一通电话/媒体播放还停在上一通选的外放上。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    manager.clearCommunicationDevice()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "setCallActive route watch failed: ${e.message}")
+        }
+    }
+
+    private fun kindOf(type: Int): CallAudioRoutePolicy.DeviceKind = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> CallAudioRoutePolicy.DeviceKind.SPEAKER
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> CallAudioRoutePolicy.DeviceKind.EARPIECE
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> CallAudioRoutePolicy.DeviceKind.WIRED
+        AudioDeviceInfo.TYPE_USB_DEVICE,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_ACCESSORY -> CallAudioRoutePolicy.DeviceKind.USB
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> CallAudioRoutePolicy.DeviceKind.BLUETOOTH
+        else -> CallAudioRoutePolicy.DeviceKind.OTHER_EXTERNAL
+    }
+
+    private fun onDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+        val manager = audioManager ?: return
+        val sinks = addedDevices.filter { it.isSink }
+        val action = CallAudioRoutePolicy.onDevicesAdded(callActive, sinks.map { kindOf(it.type) })
+        if (action != CallAudioRoutePolicy.Action.ROUTE_EXTERNAL) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val preferred = CallAudioRoutePolicy.preferredExternal(sinks.map { kindOf(it.type) })
+                val target = sinks.firstOrNull { kindOf(it.type) == preferred }
+                val ok = target != null && manager.setCommunicationDevice(target)
+                if (ok) {
+                    Log.d(TAG, "headset attached, communication device -> ${target!!.type}")
+                    return
+                }
+                // 选不中就让系统默认策略接管（默认会优先外接输出）。
+                manager.clearCommunicationDevice()
+                Log.d(TAG, "headset attached, cleared pinned communication device")
+            } else {
+                // API < 31：外放标志压住有线耳机，关掉它系统就切到耳机。
+                manager.isSpeakerphoneOn = false
+                Log.d(TAG, "headset attached, speakerphone off")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "route to headset failed: ${e.message}")
+        }
+    }
+
+    private fun onDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+        val manager = audioManager ?: return
+        val removedKinds = removedDevices.filter { it.isSink }.map { kindOf(it.type) }
+        val remainingKinds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            manager.availableCommunicationDevices.map { kindOf(it.type) }
+        } else {
+            buildList {
+                if (manager.isWiredHeadsetOn) add(CallAudioRoutePolicy.DeviceKind.WIRED)
+                if (manager.isBluetoothScoOn || manager.isBluetoothA2dpOn) {
+                    add(CallAudioRoutePolicy.DeviceKind.BLUETOOTH)
+                }
+            }
+        }
+        val action = CallAudioRoutePolicy.onDevicesRemoved(callActive, removedKinds, remainingKinds)
+        if (action != CallAudioRoutePolicy.Action.RESTORE_BUILTIN) return
+        Log.d(TAG, "last headset detached, restore speaker preference=$speakerRequested")
+        setSpeakerphone(speakerRequested)
+    }
+
     fun setSpeakerphone(enabled: Boolean) {
+        speakerRequested = enabled
         try {
             val manager = audioManager
             if (manager == null) return

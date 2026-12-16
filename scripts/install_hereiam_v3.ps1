@@ -55,4 +55,6 @@ if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-& adb shell monkey -p $expectedPackage -c android.intent.category.LAUNCHER 1
+# 不用 monkey 拉起：monkey 退出时无条件 thawRotation，会把系统自动旋转
+# 开关打开（不恢复用户原设置）。am start 只启动应用，不碰旋转。
+& adb shell am start -n "$expectedPackage/com.memexlab.memex.MainActivity"

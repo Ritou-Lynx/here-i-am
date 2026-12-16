@@ -240,7 +240,7 @@ class HaruDuplexCall {
         '连上了但一直没等到 session.ready',
       ),
     );
-    await Helper.setSpeakerphoneOn(_speakerOn);
+    await _applySpeaker(_speakerOn);
     _live = true;
     onLive();
   }
@@ -388,8 +388,23 @@ class HaruDuplexCall {
 
   Future<void> setSpeaker(bool value) async {
     _speakerOn = value;
+    await _applySpeaker(value);
+  }
+
+  /// Android 走 audio_route 通道：原生层带外接设备守卫和通话中耳机插拔
+  /// 跟随；Helper.setSpeakerphoneOn 会无条件强开外放、压住耳机。
+  Future<void> _applySpeaker(bool enabled) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _audioRoute
+            .invokeMethod('setSpeakerphone', {'enabled': enabled});
+      } catch (e) {
+        _log.warning('setSpeakerphone failed: $e');
+      }
+      return;
+    }
     try {
-      await Helper.setSpeakerphoneOn(value);
+      await Helper.setSpeakerphoneOn(enabled);
     } catch (e) {
       _log.warning('setSpeakerphoneOn failed: $e');
     }
