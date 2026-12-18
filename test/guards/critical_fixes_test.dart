@@ -61,5 +61,38 @@ void main() {
             '(_aggregateSleep must document why it uses dateTo / wake-up date).',
       );
     });
+
+    test('Fix 4: watchout_lesson add documents required trigger + advice', () {
+      // The model looped on invalid_request (guessing content/text/title) and
+      // burned all 20 turns, producing a silent no-reply. Every path that
+      // demonstrates the add call must name the required trigger + advice.
+      const files = [
+        'lib/agent/built_in_tools/i_mcp_action_tool.dart',
+        'lib/agent/skills/companion_agent/companion_agent_skill.dart',
+        'lib/data/services/live_voice/live_voice_persona.dart',
+        'lib/data/services/gpt_live/gpt_live_client_delegate.dart',
+      ];
+      for (final path in files) {
+        final content = _readSource(path);
+        expect(content.contains('watchout_lesson'), isTrue,
+            reason: '$path lost watchout_lesson guidance');
+        expect(content.contains('trigger'), isTrue,
+            reason: '$path must document the required trigger field');
+        expect(content.contains('advice'), isTrue,
+            reason: '$path must document the required advice field');
+      }
+    });
+
+    test('Fix 5: loopDetection recovery extracts visible_reply from thought', () {
+      const sanitizer = 'lib/data/services/persona_reply_sanitizer.dart';
+      const agent = 'lib/agent/companion_agent/companion_agent.dart';
+      expect(_readSource(sanitizer).contains('extractVisibleReplyBlock'), isTrue,
+          reason: 'sanitizer must expose explicit visible_reply extraction');
+      final agentSrc = _readSource(agent);
+      expect(agentSrc.contains('extractVisibleReplyBlock'), isTrue,
+          reason: 'recovery must call extractVisibleReplyBlock');
+      expect(agentSrc.contains('msg.thought'), isTrue,
+          reason: 'recovery must read the thought channel, not just textOutput');
+    });
   });
 }

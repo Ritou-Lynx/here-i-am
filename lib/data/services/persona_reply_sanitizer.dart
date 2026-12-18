@@ -275,6 +275,24 @@ class PersonaReplySanitizer {
     return _capBubbleCount(merged, maxBubbles);
   }
 
+  /// Extract the content of an explicit `<visible_reply>` envelope, or null
+  /// when [text] contains no such block. Unlike [stripLeakedReasoning], this
+  /// never falls back to heuristic stripping — it returns only text the model
+  /// explicitly marked as user-visible, so it is safe to run on a thought
+  /// channel without leaking raw reasoning.
+  static String? extractVisibleReplyBlock(String text) {
+    final closed = _visibleReplyBlock.firstMatch(text);
+    if (closed != null) return closed.group(1)!.trim();
+    final open = _visibleReplyOpen.firstMatch(text);
+    if (open != null) {
+      return text
+          .substring(open.end)
+          .replaceFirst(_visibleReplyClose, '')
+          .trim();
+    }
+    return null;
+  }
+
   static String stripLeakedReasoning(String text) {
     // A response envelope is the primary safety boundary. Compatible models
     // may emit untagged analysis before their answer even on a non-streaming

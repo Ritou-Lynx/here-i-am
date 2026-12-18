@@ -52,7 +52,7 @@ Tool buildIMcpActionTool({IMcpQueryService? service}) {
 - life_todo：查看、新增（add）、修改（edit）、完成（done）、放弃（drop）、重开（reopen）或撤回上一步（undo_last）日摘要待办。
 - life_profile：维护长期档案（get/set/pin/remove）。
 - watchout_item：记录今日起床锚点（wake）、一日大纲打卡/推迟/重开/跳过（done/snooze/reopen/skip）、记录每日追踪指标数值或累加次数（log_metric）、手动升降训练阶段档位（set_stage）、临时待跟进事项新增/修改/删除/撤回上一步（add/update/delete/undo_last）、安静模式切换（set_mode），以及动态训练单状态机——workout_start（开练前将确认的当次训练单落盘，含 title/focus_note/workout_steps/outline_item_id）、workout_advance（每做完一组推进指针，全部完成自动打卡关联大纲项）、workout_adjust（中途换退阶动作或加动作）、workout_undo、workout_end。
-- watchout_lesson：情境教训与避雷/复购经验的新增/修改/删除/撤回（add/update/delete/undo_last）与通话简报设置；支持 category（reminder 情境/定时提醒、food_blacklist 外卖餐饮避雷黑榜、food_whitelist 好吃复购红榜、experience 生活经验）与 app_names（直接传 ["淘宝"]、["美团","饿了么"] 等中文名即可自动绑定 Android 包名，或传 time+days 设每日/工作日定时提醒）。
+- watchout_lesson：情境教训与避雷/复购经验的新增/修改/删除/撤回（add/update/delete/undo_last）与通话简报设置。add 必须同时传 trigger（触发情境，如"点这家外卖""逛淘宝"）和 advice（教训/建议正文，如"奶油不腻下次还能点"）两个字段，缺任一都会报 invalid_request；正文一律放 advice，不要用 content/text/title/lesson_text 等字段名。可选 category（reminder 情境/定时提醒、food_blacklist 外卖餐饮避雷黑榜、food_whitelist 好吃复购红榜、experience 生活经验）、app_names（直接传 ["淘宝"]、["美团","饿了么"] 等中文名即可自动绑定 Android 包名）、time+days（设每日/工作日定时提醒）。update/delete 传 id，撤回用 undo_last。
 
 若用户说记错了、改一下或撤回刚才那条，优先使用对应工具的修改/作废/undo_last 动作，不要重复新增。''',
     parameters: {

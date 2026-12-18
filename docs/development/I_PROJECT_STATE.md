@@ -26,6 +26,7 @@
 - 换候选后，旧会话里的 i 连接器会报 Bad Gateway，需开新会话确认。
 
 ### 最近完成
+- 12-16 修复纯文字聊天无回复（`codex/no-reply-fix-20261216`，基线 `origin/v3-lab` 83d55c41，独立 worktree）：真机日志证实模型猜字段名调 `watchout_lesson(add)` 反复 invalid_request 烧满 20 回合 loopDetection，且 thought 通道 `<visible_reply>` 回复被只读 textOutput 的恢复逻辑静默丢弃。修复：权威工具 schema 与四处提示词明确 add 必填 trigger+advice（防死循环，覆盖全语音引擎与文字聊天）；`PersonaReplySanitizer.extractVisibleReplyBlock` + `CompanionAgent` 改读 thought 标记块兜底恢复。76 项测试全过、6 文件 analyze 退出码 0；已按用户授权 hereIAmV3 release 覆盖安装到手机（RFCWC01PBKK），真机端到端回复待实测。主目录旧基线 WIP 原样保留。
 - 12-12 CI 自检（修复在 `codex/ci-green-20261212`，待合入 `v3-lab`）：`v3-lab` 的 CI run `48834846005` 两个 job 红，均非本轮语音改动引入——白板 job 是「已保存」等待真实时间预算只有 500ms 的时序 flaky（已放宽到 2s），Windows job 是 runner 缺 unzip 导致 Flutter SDK 未装上（已在 job 前补 unzip 步骤）。复验 run `48844014007` 两个 job 均转绿（白板 1348 例全过；Windows 构建、4 个集成测试、31 项文件锁测试全过），整轮 10 个 job 全部 success，L1/L2 全绿。已按用户授权合入 `v3-lab`（远端快进到 `6ee22e9a`），新 CI run `48919257885` 收尾 success、10 个 job 全绿，修复在集成分支上确认生效。
 - 12-12：设置页窄屏溢出修复——模型下拉、provider 名、音色区、位置上下文的长文案在 360dp 宽度下会 RenderFlex overflow，改成单行省略并补 widget 回归测试（`test/ui/settings/widgets/voice_playback_settings_page_test.dart`）。
 - 11-22：合并 #124（时间金字塔 M2：周/月摘要生成器 + MCP `life_digest` 周期查询 + 快照周主线，待部署备用机）与 #125（GPT-Live Client Delegation 手机端接 `i_query` 与 COROS 只读工具，顺手修复 `i_mcp_query_tool.dart` 参数模式 bug）。

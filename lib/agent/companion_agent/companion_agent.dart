@@ -2032,6 +2032,16 @@ class CompanionAgent {
       if (text.trim().isNotEmpty) {
         return text;
       }
+      // The model sometimes drafts the reply inside <visible_reply> in its
+      // thought channel but ends the turn on a tool call (e.g. a max-turns
+      // loop while retrying a failing tool). Recover that explicit visible
+      // block so a composed reply is never silently lost. Only the marked
+      // envelope is taken — never raw reasoning.
+      final visible =
+          PersonaReplySanitizer.extractVisibleReplyBlock(msg.thought ?? '');
+      if (visible != null && visible.isNotEmpty) {
+        return visible;
+      }
     }
     return '';
   }

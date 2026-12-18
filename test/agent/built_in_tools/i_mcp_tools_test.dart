@@ -99,6 +99,11 @@ void main() {
         expect(tool.description, contains(allowed));
       }
       expect(tool.description, contains('undo_last'));
+      // watchout_lesson add requires trigger + advice. The description must
+      // document them so the model stops guessing content/text/title and
+      // looping on invalid_request until max turns (silent no-reply bug).
+      expect(tool.description, contains('trigger'));
+      expect(tool.description, contains('advice'));
     });
 
     test('calls all 7 allowlisted write tools and forwards arguments', () async {
@@ -109,7 +114,7 @@ void main() {
         'life_todo': {'action': 'done', 'id': 'todo-1'},
         'life_profile': {'action': 'set', 'key': 'allergies', 'value': '无'},
         'watchout_item': {'action': 'add', 'title': '锁车确认'},
-        'watchout_lesson': {'action': 'add', 'trigger': '网购下单', 'lesson': '核对收货地址'},
+        'watchout_lesson': {'action': 'add', 'trigger': '网购下单', 'advice': '核对收货地址'},
       };
 
       expect(samplePayloads.keys.toSet(), equals(iMcpWriteTools));

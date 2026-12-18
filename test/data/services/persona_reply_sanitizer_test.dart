@@ -396,4 +396,52 @@ More hidden planning that must also be discarded.
       );
     });
   });
+
+  group('extractVisibleReplyBlock', () {
+    test('extracts a closed visible_reply envelope from a thought channel', () {
+      const thought = 'Let me compose the reply.\n'
+          '<visible_reply>你好呀，泡芙那条我记下来了。</visible_reply>\n'
+          'Maybe add one more line about bedtime.';
+
+      expect(
+        PersonaReplySanitizer.extractVisibleReplyBlock(thought),
+        '你好呀，泡芙那条我记下来了。',
+      );
+    });
+
+    test('extracts an unclosed visible_reply envelope (truncated turn)', () {
+      const thought = 'planning...\n<visible_reply>到时间了，我打过来了。';
+
+      expect(
+        PersonaReplySanitizer.extractVisibleReplyBlock(thought),
+        '到时间了，我打过来了。',
+      );
+    });
+
+    test('returns null for raw reasoning with no visible_reply (no leak)', () {
+      const thought = 'The user said 你好. I should record the lesson first. '
+          'Let me try the watchout_lesson tool with different parameters.';
+
+      expect(
+        PersonaReplySanitizer.extractVisibleReplyBlock(thought),
+        isNull,
+      );
+    });
+
+    test('returns null for empty thought', () {
+      expect(PersonaReplySanitizer.extractVisibleReplyBlock(''), isNull);
+    });
+
+    test('takes only the marked reply, not surrounding planning', () {
+      const thought = 'I should respond warmly.\n'
+          '<visible_reply>你好呀，橙子～</visible_reply>\n'
+          'Should I use send_sticker? I will skip it.';
+
+      final extracted =
+          PersonaReplySanitizer.extractVisibleReplyBlock(thought);
+      expect(extracted, '你好呀，橙子～');
+      expect(extracted, isNot(contains('send_sticker')));
+      expect(extracted, isNot(contains('I should')));
+    });
+  });
 }

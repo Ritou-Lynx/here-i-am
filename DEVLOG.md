@@ -1,3 +1,12 @@
+## 2026-12-16 修复纯文字聊天无回复（情境教训工具参数缺失致死循环 + thought 回复静默丢弃）
+- 现象：聊天界面纯文字输入后收不到回复。真机 release 日志（ADB 直读应用专属外部目录）证实 MiniMax-M3.1-Flash 反复以猜测字段名（content/text/title/lesson_text）调 `watchout_lesson(add)`，远端 MCP 每次回 invalid_request，烧满 20 回合触发 loopDetection；模型已把回复写进 thought 通道的 `<visible_reply>`，但恢复逻辑只读 textOutput，回复被静默丢弃。
+- 修复一（防死循环）：权威共享工具 schema `i_mcp_action_tool.dart` 与四处提示词（companion skill / live_voice_persona / gpt_live_client_delegate）明确 `watchout_lesson(add)` 必填 `trigger`（触发情境）+ `advice`（教训正文），正文放 advice 不要用 content/text/title，缺字段会报 invalid_request；覆盖全部语音引擎与文字聊天。
+- 修复二（兜底恢复）：新增 `PersonaReplySanitizer.extractVisibleReplyBlock`，只提取显式 `<visible_reply>` 标记块（绝不启发式剥原始推理）；`CompanionAgent._latestAssistantTextAfter` 在 textOutput 为空时改读 `msg.thought` 的标记块，loopDetection 收尾不再丢失已拟好的回复。
+- 验证：新增 sanitizer 5 例 + guards Fix4/Fix5；i_mcp_tools / sanitizer / guards 共 76 项全过，6 个改动文件 analyze 退出码 0。已按用户授权 hereIAmV3 release 覆盖安装到手机（RFCWC01PBKK）；真机端到端回复待用户实测。
+- 以 `origin/v3-lab`（83d55c41）为基线独立 worktree 叠加本修复，主目录旧基线 WIP 原样保留未触碰。
+
+---
+
 ## 2026-12-16 WIP 收尾：StepAudio provider 与同步性能优化收编进整合分支
 - 经用户确认无其他进行中规划，把主目录未提交增量收编进 `codex/integrate-voice-20261216`：新增阶跃 StepAudio 实时语音 provider（`step_audio_protocol.dart` + 测试，3.0 / 2.5 / 2.5 订阅三档路由）；同步加密与上传的 JSON 编码挪 `Isolate.run` 防大快照卡 UI；设置页补阶跃 key/音色与 MOSS voice_id 输入；播放器/通话协议配套改动与回归测试。
 - `gpt_live_call.dart` 三方合并干净：StepAudio 路由、Android `audio_route` 耳机修复、`ensurePersisted` 写库三者并存。安装脚本采纳 WIP 的 release 构建并保留 `am start`（不碰自动旋转）；release 签名沿用本机 debug.keystore 材料，覆盖安装兼容。

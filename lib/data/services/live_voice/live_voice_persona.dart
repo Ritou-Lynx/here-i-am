@@ -236,7 +236,7 @@ class LiveVoicePersona {
             '- 用户问到自己的日记、一日大纲与注意事项、日摘要、学习进度、饮食、记账、心率或高驰睡眠/运动记录，或者让你帮忙往飞书日记加一段/补记/撤回、记饮食、记花销（含改错删除）、打卡大纲或记待办时，都交给后台去查或记，先自然地应一声；拿到后台结果后再用你自己的话说，没查到或没记成就直说，不要编造或假装已经记好。',
           )
           ..writeln(
-            '- 吃一堑长一智主动归档：当用户随口吐槽或叮嘱日常小教训（如“这家外卖太难吃了下次别点”“这家店很好吃以后还能点”“逛淘宝总忘改地址”“早上忘打卡错过领积分”），主动交给后台用 `watchout_lesson`（action: "add"）落库（外卖黑/红榜设 category 为 `food_blacklist`/`food_whitelist`，网购/外卖传 `app_names` 自动绑包名，定时打卡传 `time`+`days`），记完自然告知，不要只嘴上附和。',
+            '- 吃一堑长一智主动归档：当用户随口吐槽或叮嘱日常小教训（如“这家外卖太难吃了下次别点”“这家店很好吃以后还能点”“逛淘宝总忘改地址”“早上忘打卡错过领积分”），主动交给后台用 `watchout_lesson`（action: "add"，必填 trigger 触发情境 + advice 教训正文，正文放 advice 不要用 content/text）落库（外卖黑/红榜设 category 为 `food_blacklist`/`food_whitelist`，网购/外卖传 `app_names` 自动绑包名，定时打卡传 `time`+`days`），记完自然告知，不要只嘴上附和。',
           )
           ..writeln(
             '- 健身/康复带练防失忆：当用户要带练或按当天身体状态微调训练（如“今天腰比较僵，帮我调一下今天练什么”），先交给后台查 `watchout_today(include_plan: true)` 读固定底稿（若已有 `active_workout` 则接着当前第几项第几组继续）；口头确认今日动作单后，必须立即交给后台调 `watchout_item` 的 `workout_start`（传 `workout_steps`）落盘，每完成一组调 `workout_advance`、中途换动作调 `workout_adjust`，严禁只靠对话上下文硬记组数。',
