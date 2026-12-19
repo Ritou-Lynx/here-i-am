@@ -5,7 +5,6 @@ import 'dart:math';
 
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'package:workmanager/workmanager.dart';
@@ -265,9 +264,18 @@ class CheckinService {
   ///
   /// The foreground service remains a fallback, but a user-requested future
   /// action should not wait for the next stochastic production alarm.
+  ///
+  /// Also arms a native OS-notification fallback ([NotificationService
+  /// .scheduleReminderNotification]) that fires even when the OEM freezes the
+  /// Dart alarm isolate or kills the companion foreground service. The primary
+  /// delivery path cancels it on success (see [markStatus]).
   Future<void> scheduleReminderAlarm({
     required String reminderId,
     required DateTime dueAt,
+    String? body,
+    bool isCall = false,
+    String? characterId,
+    String? characterName,
   }) async {
     if (!Platform.isAndroid) return;
     final alarmId = alarmIdForReminder(reminderId);
@@ -291,6 +299,20 @@ class CheckinService {
       // up within its next tick if exact-alarm registration is unavailable.
       _logger.warning(
         'Failed to schedule exact reminder alarm for $reminderId: $e',
+      );
+    }
+
+    if (body != null && body.trim().isNotEmpty) {
+      final title = characterName ?? (isCall ? '故我在' : '提醒');
+      final payload =
+          isCall && characterId != null ? 'call:$characterId' : characterId;
+      await NotificationService.instance.scheduleReminderNotification(
+        reminderId: reminderId,
+        dueAt: dueAt,
+        title: title,
+        body: body,
+        isCall: isCall,
+        payload: payload,
       );
     }
   }
@@ -786,6 +808,23 @@ class CheckinService {
         processedAt: Value(processedAt),
       ));
     });
+    if (status == 'done') {
+      await _cancelReminderFallback(id);
+    }
+  }
+
+  /// Cancel the native scheduled-reminder fallback once a reminder is delivered
+  /// so the user is not alerted twice. No-op for ids without a pending fallback
+  /// (e.g. checkins) and on non-Android platforms.
+  Future<void> _cancelReminderFallback(String id) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await NotificationService.instance.cancelScheduledNotification(
+        NotificationService.notificationIdForReminder(id),
+      );
+    } catch (e) {
+      _logger.warning('Failed to cancel reminder fallback for $id: $e');
+    }
   }
 
   /// Marks system messages currently being handled by an agent turn as done.
@@ -797,12 +836,22 @@ class CheckinService {
     return retryOnSqliteLocked(() async {
       if (!AppDatabase.isInitialized) return 0;
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      return (_db.update(_db.systemMessageQueue)
+      final reminderIds = await (_db.select(_db.systemMessageQueue)
+            ..where((t) =>
+                t.status.equals('processing') &
+                t.triggerType.equals('reminder')))
+          .map((row) => row.id)
+          .get();
+      final count = await (_db.update(_db.systemMessageQueue)
             ..where((t) => t.status.equals('processing')))
           .write(SystemMessageQueueCompanion(
         status: const Value('done'),
         processedAt: Value(now),
       ));
+      for (final id in reminderIds) {
+        await _cancelReminderFallback(id);
+      }
+      return count;
     });
   }
 
@@ -862,19 +911,24 @@ extension KvLookup on AppDatabase {
 /// background isolate has no Flutter engine, so CallKit usually fails;
 /// the persistent foreground service (15 s tick) shows it instead, and a
 /// full-screen notification is the last-resort fallback.
+final _alarmLogger = getLogger('AlarmCheckin');
+
 @pragma('vm:entry-point')
 Future<void> alarmCheckinCallback(int alarmId) async {
-  debugPrint(
-      'AlarmCheckin: fired alarmId=$alarmId (Isolate=${Isolate.current.debugName})');
+  // Set up file logging FIRST so every trace below lands in the ADB-readable
+  // release log. debugPrint is suppressed in release builds, which previously
+  // made alarm-isolate failures invisible.
   try {
     await setupLogger();
   } catch (_) {}
+  _alarmLogger.info(
+      'fired alarmId=$alarmId (Isolate=${Isolate.current.debugName})');
 
   try {
     final prefs = await SharedPreferences.getInstance();
     final userId = prefs.getString('current_user_id');
     if (userId == null) {
-      debugPrint('AlarmCheckin: no userId, skipping');
+      _alarmLogger.warning('no userId, skipping');
       return;
     }
     if (!AppDatabase.isInitialized) {
@@ -896,12 +950,13 @@ Future<void> alarmCheckinCallback(int alarmId) async {
     if (dueCalls.isNotEmpty) {
       final character =
           await CharacterService.instance.getPrimaryCompanion(userId);
+      var delivered = false;
       if (character != null) {
         await queuePendingCall(
           characterId: character.id,
           openingMessage: alarmOpeningForDueCall(dueCalls.first.body),
         );
-        debugPrint('AlarmCheckin: call queued directly for '
+        _alarmLogger.info('call queued directly for '
             '"${character.name}" (${dueCalls.length} reminder(s))');
         // Try CallKit (usually fails in background isolate — no Flutter
         // engine). The foreground service picks it up within 15 s.
@@ -914,17 +969,28 @@ Future<void> alarmCheckinCallback(int alarmId) async {
             avatarUrl: character.avatar,
           );
         } catch (e) {
-          debugPrint('AlarmCheckin: CallKit failed (expected in '
-              'background isolate): $e');
+          _alarmLogger.warning(
+              'CallKit failed (expected in background isolate): $e');
         }
         if (!callDelivered) {
-          await _showAlarmCallFallbackNotification(character);
+          delivered = await _showAlarmCallFallbackNotification(character);
+        } else {
+          delivered = true;
         }
       } else {
-        debugPrint('AlarmCheckin: due call but no character found');
+        _alarmLogger.warning('due call but no character found');
       }
+      // Only mark done when the call actually reached the user. On failure keep
+      // the reminder pending so the native scheduled-reminder fallback fires at
+      // dueAt+grace and the foreground tick can retry — never silently eat it.
       for (final c in dueCalls) {
-        await CheckinService.instance.markStatus(c.id, 'done');
+        await CheckinService.instance
+            .markStatus(c.id, delivered ? 'done' : 'pending');
+      }
+      if (!delivered) {
+        _alarmLogger.severe(
+            'call delivery failed for ${dueCalls.length} reminder(s); '
+            'left pending for native fallback');
       }
     }
 
@@ -932,7 +998,7 @@ Future<void> alarmCheckinCallback(int alarmId) async {
     final hasDueReminder = await CheckinService.instance.hasDueReminders();
     if (await CheckinService.instance.isAppInForeground() &&
         !hasDueReminder) {
-      debugPrint('AlarmCheckin: app is in foreground, skipping checkin');
+      _alarmLogger.info('app is in foreground, skipping checkin');
       return;
     }
 
@@ -940,24 +1006,23 @@ Future<void> alarmCheckinCallback(int alarmId) async {
     // it can display CallKit for the pending call on its next tick.
     try {
       await CompanionForegroundService.startPersistent();
-      debugPrint('AlarmCheckin: foreground service ensured');
+      _alarmLogger.info('foreground service ensured');
     } catch (e) {
-      debugPrint('AlarmCheckin: could not start foreground service: $e');
+      _alarmLogger.warning('could not start foreground service: $e');
     }
 
     final enqueued = await CheckinService.instance.maybeEnqueueCheckin();
     final hasPendingWork = await CheckinService.instance.hasPendingWork();
-    debugPrint(
-        'AlarmCheckin: enqueued=$enqueued hasPendingWork=$hasPendingWork');
+    _alarmLogger.info('enqueued=$enqueued hasPendingWork=$hasPendingWork');
     if (!enqueued && !hasPendingWork) return;
 
     final character =
         await CharacterService.instance.getPrimaryCompanion(userId);
     if (character == null) {
-      debugPrint('AlarmCheckin: no character, skipping');
+      _alarmLogger.warning('no character, skipping');
       return;
     }
-    debugPrint('AlarmCheckin: running agent as "${character.name}"');
+    _alarmLogger.info('running agent as "${character.name}"');
 
     final resources = await UserStorage.getAgentLLMResources(
       AgentDefinitions.checkinAgent,
@@ -969,7 +1034,7 @@ Future<void> alarmCheckinCallback(int alarmId) async {
       userId: userId,
       characterId: character.id,
     );
-    debugPrint('AlarmCheckin: agent run complete');
+    _alarmLogger.info('agent run complete');
 
     // If the agent queued a voice call during a spontaneous checkin,
     // try CallKit (usually fails here) then fall back to notification.
@@ -986,25 +1051,25 @@ Future<void> alarmCheckinCallback(int alarmId) async {
         }
       }
     } catch (e) {
-      debugPrint('AlarmCheckin: post-agent call delivery failed: $e');
+      _alarmLogger.warning('post-agent call delivery failed: $e');
     }
   } catch (e, st) {
-    debugPrint('AlarmCheckin: error: $e\n$st');
+    _alarmLogger.severe('error: $e', e, st);
   } finally {
     // Always reschedule the next alarm so the chain continues even when the
     // app is never opened again. This is the self-sustaining production alarm.
     try {
       await CheckinService.instance.scheduleProductionAlarm();
-      debugPrint('AlarmCheckin: next alarm scheduled');
+      _alarmLogger.info('next alarm scheduled');
     } catch (e) {
-      debugPrint('AlarmCheckin: failed to reschedule alarm: $e');
+      _alarmLogger.warning('failed to reschedule alarm: $e');
     }
     // Reconcile the morning weather checkpoint so tomorrow's wake-up trigger
     // is armed even if the app is never reopened. Cheap when already scheduled.
     try {
       await MorningWeatherService.instance.refreshSchedule();
     } catch (e) {
-      debugPrint('AlarmCheckin: failed to refresh morning weather: $e');
+      _alarmLogger.warning('failed to refresh morning weather: $e');
     }
   }
 }
@@ -1018,7 +1083,8 @@ String alarmOpeningForDueCall(String reminderBody) {
 
 /// Fallback: show a full-screen notification when CallKit cannot display
 /// from a background isolate. Tapping it opens the app in voice mode.
-Future<void> _showAlarmCallFallbackNotification(
+/// Returns true when the notification was actually posted.
+Future<bool> _showAlarmCallFallbackNotification(
     CharacterModel character) async {
   try {
     await NotificationService.instance.showCallNotification(
@@ -1026,8 +1092,10 @@ Future<void> _showAlarmCallFallbackNotification(
       body: '想给你打个电话 ☎️',
       payload: 'call:${character.id}',
     );
-    debugPrint('AlarmCheckin: fallback call notification shown');
+    _alarmLogger.info('fallback call notification shown');
+    return true;
   } catch (e) {
-    debugPrint('AlarmCheckin: fallback notification failed: $e');
+    _alarmLogger.warning('fallback notification failed: $e');
+    return false;
   }
 }

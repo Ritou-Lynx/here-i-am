@@ -8,10 +8,16 @@ bool _isLoggerSetup = false;
 /// Initialize the logger configuration
 Future<void> setupLogger({Directory? logDirectory}) async {
   if (_isLoggerSetup) return;
-  _isLoggerSetup = true;
 
   // initialize file logger
   await FileLoggerService.instance.initialize(logDirectory: logDirectory);
+
+  // Only latch once the file sink is actually ready. FileLoggerService swallows
+  // its own init errors, so checking readiness here lets a later call (e.g. the
+  // next alarm fire) retry instead of silently leaving the background isolate
+  // with no file logging at all.
+  if (!FileLoggerService.instance.isReady) return;
+  _isLoggerSetup = true;
 
   Logger.root.level = Level.ALL; // Defaults to Level.INFO
   Logger.root.onRecord.listen((record) {

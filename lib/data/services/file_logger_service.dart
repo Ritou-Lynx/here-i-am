@@ -53,6 +53,10 @@ class FileLoggerService {
         'last_write_error_time': _lastWriteErrorTime?.toIso8601String(),
       };
 
+  /// Whether initialize() completed and the log directory is usable. Callers
+  /// (e.g. setupLogger) use this to decide whether file logging is live.
+  bool get isReady => _initializeSucceeded && _logDirectory != null;
+
   static final RegExp _bearerRedaction =
       RegExp(r'Bearer\s+[A-Za-z0-9._\-]{12,}', caseSensitive: false);
   static final RegExp _skRedaction =

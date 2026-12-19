@@ -14,15 +14,21 @@ Future<String> _createReminderWithAlarm({
   required DateTime dueAt,
   String? contextJson,
   String? characterId,
+  String? characterName,
 }) async {
   final id = await ReminderService.instance.createReminder(
     text: text,
     dueAt: dueAt,
     contextJson: contextJson,
   );
+  final isCall = contextJson != null && contextJson.contains('"action":"call"');
   await CheckinService.instance.scheduleReminderAlarm(
     reminderId: id,
     dueAt: dueAt,
+    body: text,
+    isCall: isCall,
+    characterId: characterId,
+    characterName: characterName,
   );
   return id;
 }
@@ -302,6 +308,7 @@ including the local timezone offset when possible.''',
         dueAt: dueAt,
         contextJson: contextJson,
         characterId: characterId,
+        characterName: characterName,
       );
       return 'Reminder $id created: due at $dueAt — "$text"';
     },

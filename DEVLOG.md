@@ -1,3 +1,13 @@
+## 2026-12-19 修复到点提醒/来电不开 App 不送达（原生定时通知兜底 + 闹钟可靠日志 + 投递失败不静默吞）
+- 现象：用户设周五 09:00 来电提醒到点无通知；健康提醒等需先开一次 App 才推送。真机日志+源码定位：提醒只靠 android_alarm_manager 的 Dart isolate（三星后台冻结）与 while-in-use 前台服务（mediaPlayback|microphone，后台被杀、stopWithTask=true 不自启）；manifest 虽声明 flutter_local_notifications 原生定时接收器，但 lib 从无 zonedSchedule 调用，原生兜底根本没接上；闹钟回调全用 release 被抑制的 debugPrint，且来电无论投递成败都标 done，失败被静默吞。
+- 修复一（可靠送达）：NotificationService 新增 scheduleReminderNotification，用原生 zonedSchedule 在 dueAt+45s 宽限期排 OS 通知（来电 fullScreenIntent），由原生接收器触发，不依赖 Dart isolate/前台服务存活；reminder_create 创建时即接上。markStatus/markProcessingDone 标 done 时集中取消该兜底防重复；失败保留 pending→到点必达。
+- 修复二（可靠日志）：setupLogger 仅在 FileLoggerService.isReady 后才置位，失败可在下次闹钟重试；闹钟回调改用文件日志 _alarmLogger（ADB 可读），不再用 debugPrint。
+- 修复三（不静默吞）：来电仅在 CallKit 或全屏兜底通知真正送达后才标 done，否则保留 pending 交原生兜底/前台重试。
+- 验证：新增 notificationIdForReminder 4 例 + guards Fix6；notification/checkin/file_logger/planning_reminders/guards 共 39 项全过，改动文件 analyze 退出码 0。以 origin/v3-lab（910e2ea0）独立 worktree 叠加，主目录旧基线 WIP 未触碰。
+- 范围与限制：本次治本用户设定的到点提醒/来电送达；健康提醒等周期 tick 仍寄居前台服务，其常驻类型解耦/自启（第2点）涉活跃语音路径与历史崩溃，需真机后台长时观测单独评估，未在本轮改动。未合入 v3-lab、未装机（待授权）。
+
+---
+
 ## 2026-12-16 修复纯文字聊天无回复（情境教训工具参数缺失致死循环 + thought 回复静默丢弃）
 - 现象：聊天界面纯文字输入后收不到回复。真机 release 日志（ADB 直读应用专属外部目录）证实 MiniMax-M3.1-Flash 反复以猜测字段名（content/text/title/lesson_text）调 `watchout_lesson(add)`，远端 MCP 每次回 invalid_request，烧满 20 回合触发 loopDetection；模型已把回复写进 thought 通道的 `<visible_reply>`，但恢复逻辑只读 textOutput，回复被静默丢弃。
 - 修复一（防死循环）：权威共享工具 schema `i_mcp_action_tool.dart` 与四处提示词（companion skill / live_voice_persona / gpt_live_client_delegate）明确 `watchout_lesson(add)` 必填 `trigger`（触发情境）+ `advice`（教训正文），正文放 advice 不要用 content/text/title，缺字段会报 invalid_request；覆盖全部语音引擎与文字聊天。

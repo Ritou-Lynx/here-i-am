@@ -2,7 +2,7 @@
 
 本文件只写现状，供林埃（i）与各会话读取。2026-10-23 之前的逐日记录已移入 [历史归档](archive/I_PROJECT_STATE_HISTORY_20261023.md)，过程细节见 [DEVLOG](../../DEVLOG.md)，总指挥规则和计划见 [总指挥交接](handoffs/COMMANDER_HANDOFF_20261022.md)。
 
-## 当前状态（2026-12-16）
+## 当前状态（2026-12-19）
 
 ### 生产
 - 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 Watch-out M2 `930365da`；含 M2.5 动态训练单防失忆状态机 `workout_*` / `active_workout`、情境教训分类与中文 App 名自动绑包名的最新候选为 `server.mjs` `1a950837`、`oauth.mjs` `ac7106c4` 待热换，《每日康复训练计划》已按 `plan.md` 投递 Taildrop 待落位 `watchout\plan.md`；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。
@@ -26,6 +26,7 @@
 - 换候选后，旧会话里的 i 连接器会报 Bad Gateway，需开新会话确认。
 
 ### 最近完成
+- 12-19 修复到点提醒/来电不开 App 不送达（`codex/reminder-delivery-20261219`，基线 `origin/v3-lab` 910e2ea0，独立 worktree）：根因是提醒只靠三星会冻结的 Dart alarm isolate 与后台被杀的 while-in-use 前台服务，manifest 声明的原生定时通知接收器从未被 `zonedSchedule` 接上，闹钟回调全用 release 被抑制的 debugPrint 且来电无论成败都标 done。修复：`NotificationService.scheduleReminderNotification` 用原生 `zonedSchedule` 在 dueAt+45s 宽限期排 OS 通知（来电 fullScreenIntent），创建提醒即接上，标 done 时集中取消兜底防重复、失败保留 pending 到点必达；`setupLogger` 仅在 `isReady` 后置位可重试，闹钟回调改文件日志；来电仅真正送达才标 done。39 项测试全过、改动文件 analyze 退出码 0。健康提醒等周期 tick 的前台服务常驻类型解耦/自启（第2点）涉活跃语音路径与历史崩溃，需真机后台长时观测单独评估，本轮未改。未合入 v3-lab、未装机（待授权）；主目录旧基线 WIP 未触碰。
 - 12-16 修复纯文字聊天无回复（`codex/no-reply-fix-20261216`，基线 `origin/v3-lab` 83d55c41，独立 worktree）：真机日志证实模型猜字段名调 `watchout_lesson(add)` 反复 invalid_request 烧满 20 回合 loopDetection，且 thought 通道 `<visible_reply>` 回复被只读 textOutput 的恢复逻辑静默丢弃。修复：权威工具 schema 与四处提示词明确 add 必填 trigger+advice（防死循环，覆盖全语音引擎与文字聊天）；`PersonaReplySanitizer.extractVisibleReplyBlock` + `CompanionAgent` 改读 thought 标记块兜底恢复。76 项测试全过、6 文件 analyze 退出码 0；已按用户授权 hereIAmV3 release 覆盖安装到手机（RFCWC01PBKK），真机端到端回复待实测。主目录旧基线 WIP 原样保留。
 - 12-12 CI 自检（修复在 `codex/ci-green-20261212`，待合入 `v3-lab`）：`v3-lab` 的 CI run `48834846005` 两个 job 红，均非本轮语音改动引入——白板 job 是「已保存」等待真实时间预算只有 500ms 的时序 flaky（已放宽到 2s），Windows job 是 runner 缺 unzip 导致 Flutter SDK 未装上（已在 job 前补 unzip 步骤）。复验 run `48844014007` 两个 job 均转绿（白板 1348 例全过；Windows 构建、4 个集成测试、31 项文件锁测试全过），整轮 10 个 job 全部 success，L1/L2 全绿。已按用户授权合入 `v3-lab`（远端快进到 `6ee22e9a`），新 CI run `48919257885` 收尾 success、10 个 job 全绿，修复在集成分支上确认生效。
 - 12-12：设置页窄屏溢出修复——模型下拉、provider 名、音色区、位置上下文的长文案在 360dp 宽度下会 RenderFlex overflow，改成单行省略并补 widget 回归测试（`test/ui/settings/widgets/voice_playback_settings_page_test.dart`）。

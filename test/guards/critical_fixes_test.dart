@@ -94,5 +94,46 @@ void main() {
       expect(agentSrc.contains('msg.thought'), isTrue,
           reason: 'recovery must read the thought channel, not just textOutput');
     });
+
+    test('Fix 6: reminders deliver via native fallback without opening the app',
+        () {
+      // Root cause: user-set reminders relied solely on the android_alarm_manager
+      // Dart isolate (frozen by Samsung) + the while-in-use companion foreground
+      // service (killed in background). A native scheduled notification must be
+      // armed at creation so the OS delivers even when both are dead.
+      const notification = 'lib/data/services/notification_service.dart';
+      const checkin = 'lib/data/services/checkin_service.dart';
+      const checkinTool = 'lib/agent/built_in_tools/checkin_tool.dart';
+      const logger = 'lib/utils/logger.dart';
+
+      final notificationSrc = _readSource(notification);
+      expect(notificationSrc.contains('scheduleReminderNotification'), isTrue,
+          reason: 'NotificationService must expose a native scheduled fallback');
+      expect(notificationSrc.contains('zonedSchedule'), isTrue,
+          reason: 'fallback must use native zonedSchedule, not Dart-isolate show');
+      expect(notificationSrc.contains('reminderFallbackGrace'), isTrue,
+          reason: 'fallback must fire after a grace window so primary can cancel');
+
+      final checkinSrc = _readSource(checkin);
+      expect(checkinSrc.contains('scheduleReminderNotification'), isTrue,
+          reason: 'scheduleReminderAlarm must arm the native fallback');
+      expect(checkinSrc.contains('_cancelReminderFallback'), isTrue,
+          reason: 'delivered reminders must cancel the native fallback (no double)');
+      // The alarm callback must not silently mark a failed call delivery done.
+      expect(checkinSrc.contains("delivered ? 'done' : 'pending'"), isTrue,
+          reason: 'failed call delivery must stay pending for fallback/retry');
+      expect(checkinSrc.contains('_alarmLogger'), isTrue,
+          reason: 'alarm callback must use file logging, not release-suppressed '
+              'debugPrint');
+
+      final toolSrc = _readSource(checkinTool);
+      expect(toolSrc.contains('isCall: isCall'), isTrue,
+          reason: 'reminder creation must pass call flag to the native fallback');
+
+      final loggerSrc = _readSource(logger);
+      expect(loggerSrc.contains('isReady'), isTrue,
+          reason: 'setupLogger must only latch once file logging is ready, so a '
+              'failed init can retry on the next alarm fire');
+    });
   });
 }
