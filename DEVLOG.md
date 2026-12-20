@@ -1,3 +1,7 @@
+## 2026-12-20 整理远端分支并合入 Relay 只读冒烟脚本
+- 已清理 97 个提交完整进入 v3-lab 的任务分支。保留有冲突、用途待确认和本机工作树仍使用的分支。
+- 合入 #70 的 tools/relay_scripts/smoke/hello.ps1 和编码说明。Windows PowerShell 5.1 本地验证三行 JSON、中文和完成标志通过，未触发远端脚本轮。
+
 ## 2026-12-19 修复到点提醒/来电不开 App 不送达（原生定时通知兜底 + 闹钟可靠日志 + 投递失败不静默吞）
 - 现象：用户设周五 09:00 来电提醒到点无通知；健康提醒等需先开一次 App 才推送。真机日志+源码定位：提醒只靠 android_alarm_manager 的 Dart isolate（三星后台冻结）与 while-in-use 前台服务（mediaPlayback|microphone，后台被杀、stopWithTask=true 不自启）；manifest 虽声明 flutter_local_notifications 原生定时接收器，但 lib 从无 zonedSchedule 调用，原生兜底根本没接上；闹钟回调全用 release 被抑制的 debugPrint，且来电无论投递成败都标 done，失败被静默吞。
 - 修复一（可靠送达）：NotificationService 新增 scheduleReminderNotification，用原生 zonedSchedule 在 dueAt+45s 宽限期排 OS 通知（来电 fullScreenIntent），由原生接收器触发，不依赖 Dart isolate/前台服务存活；reminder_create 创建时即接上。markStatus/markProcessingDone 标 done 时集中取消该兜底防重复；失败保留 pending→到点必达。
