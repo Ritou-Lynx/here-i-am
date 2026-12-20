@@ -13,8 +13,8 @@ class GptLiveProtocol {
   GptLiveProtocol._();
 
   static const endpoint = 'https://api.openai.com/v1/live/sessions';
-  /// `gpt-live-1` 已宣布停用（2027-06-01），新会话用 1.1。接口形状不变。
-  static const model = 'gpt-live-1.1';
+  /// `gpt-live-1` 已宣布停用（2027-06-01），新会话用 1.2。
+  static const model = 'gpt-live-1.2';
   static const dataChannelLabel = 'oai-events';
   static const defaultVoice = 'marin';
   static const clientDelegationMode = 'client';

@@ -110,9 +110,10 @@ void main() {
     expect(moss.instructions, isNot(contains('另一段人设')));
   });
 
-  test('GPT-Live 模型号换成 1.1，和设置里的模型号一致', () {
+  test('GPT-Live 会话和设置使用同一个模型号', () {
     expect(GptLiveProtocol.model, LiveVoiceProvider.gptLive.modelId);
-    expect(GptLiveProtocol.model, 'gpt-live-1.1');
+    expect(GptLiveProtocol.model, 'gpt-live-1.2');
+    expect(LiveVoiceProvider.gptLive.label, 'GPT-Live 1.2');
     expect(LiveVoiceProvider.geminiLive.modelId, 'gemini-4-live');
     expect(LiveVoiceProvider.mossLive.modelId, 'moss-live-1.1');
     expect(LiveVoiceProvider.parse('nope'), LiveVoiceProvider.gptLive);
@@ -281,7 +282,7 @@ void main() {
     expect(transcript.turns.map((t) => t.text.toString()), ['在吗', '在的']);
   });
 
-  test('没选过模型时默认 GPT-Live 1.1', () async {
+  test('没选过模型时默认 GPT-Live 1.2', () async {
     SharedPreferences.setMockInitialValues({});
     expect(await LiveVoiceSettings.getProvider(), LiveVoiceProvider.gptLive);
     await LiveVoiceSettings.setProvider(LiveVoiceProvider.mossLive);

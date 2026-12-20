@@ -4,6 +4,8 @@
 
 ## 当前状态（2026-12-20）
 
+- GPT-Live 新语音会话使用 gpt-live-1.2，保留原有模型选择偏好。账号权限与实际通话待验证。
+
 - Relay 可用 [只读冒烟脚本](../../tools/relay_scripts/smoke/hello.ps1) 核对 Windows PowerShell 5.1 环境和中文 JSON 输出。
 
 ### 生产

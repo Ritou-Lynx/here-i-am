@@ -56,7 +56,7 @@ class LiveVoicePersona {
         '$persona';
   }
 
-  /// GPT-Live 1.1 只有一段 instructions，身份在前，规则在后。
+  /// GPT-Live 只有一段 instructions，身份在前，规则在后。
   static String gptLiveInstructions(LiveVoiceIdentity identity) {
     final buf = StringBuffer(identityBlock(identity))
       ..writeln()

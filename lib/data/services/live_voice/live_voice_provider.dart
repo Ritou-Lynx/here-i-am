@@ -2,8 +2,8 @@
 enum LiveVoiceProvider {
   gptLive(
     id: 'gpt_live',
-    label: 'GPT-Live 1.1',
-    modelId: 'gpt-live-1.1',
+    label: 'GPT-Live 1.2',
+    modelId: 'gpt-live-1.2',
     injection:
         '身份和通话规则写进同一段 instructions，最近聊天放在 input。gpt-live-1 将于 2027-06-01 停用。',
   ),

@@ -72,7 +72,7 @@ class LiveVoiceProbe {
       return const LiveVoiceProbeResult(
         ok: false,
         stage: 'unsupported',
-        message: 'GPT-Live 1.1 走 WebRTC，没有这种自检；直接打一通电话试。',
+        message: 'GPT-Live 走 WebRTC，没有这种自检；直接打一通电话试。',
       );
     }
     if (provider == LiveVoiceProvider.haruLive) {
