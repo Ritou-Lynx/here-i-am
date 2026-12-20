@@ -61,6 +61,10 @@ class _CompanionLifeSpaceScreenState extends State<CompanionLifeSpaceScreen> {
       context.push(AppRoutes.food);
       return;
     }
+    if (index == 8) {
+      context.push(AppRoutes.interests);
+      return;
+    }
     setState(() {
       _currentIndex = index;
       _visitedIndexes.add(index);
@@ -78,6 +82,7 @@ class _CompanionLifeSpaceScreenState extends State<CompanionLifeSpaceScreen> {
       '话题线索',
       '今天 / 本周',
       '饮食',
+      '兴趣',
     ];
 
     return AnnotatedRegion<SystemUiOverlayStyle>(

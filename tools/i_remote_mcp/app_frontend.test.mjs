@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -134,4 +134,40 @@ test('App HTTP OAuth routes approved domain read/write tools while blocking chat
   assert.ok(records.some(record => record.callback_class === 'here_i_am_app'));
   assert.ok(records.filter(record => record.callback_class === 'here_i_am_app').every(record => !Object.hasOwn(record, 'callback_shapes')));
   assert.ok(!JSON.stringify(records).includes(callback));
+});
+
+test('App HTTP OAuth exposes Watch-out M2.6 tools (watchout_plan, weight_trend, weight_log) without duplicating entries', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'app-http-m26-'));
+  const watchoutDir = join(dir, 'watchout');
+  mkdirSync(watchoutDir, { recursive: true });
+  writeFileSync(join(dir, 'watchout.json'), JSON.stringify({ format: 'watchout-v1', watchout_dir: watchoutDir }));
+  setPassphrase(dir, PASSPHRASE);
+  const app = createApp({ stateDir: dir, publicUrl: PUBLIC_URL,
+    now: () => Date.parse('2026-12-15T10:00:00+08:00'),
+    getReadModel: async () => createFakeReadModel() });
+  await listenForFetch(app.server);
+  t.after(async () => { await new Promise(resolve => app.server.close(resolve)); rmSync(dir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const response = await fetch(base + '/register', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: [callback], scope: 'i.read i.write' }) });
+  const client = await response.json();
+  const { verifier, challenge } = pkcePair();
+  const params = authorizeParams({ clientId: client.client_id, challenge, redirectUri: callback });
+  params.set('scope', 'i.read i.write');
+  const authorization = await submitPassphrase(base, params);
+  const code = new URL(authorization.headers.get('location')).searchParams.get('code');
+  const token = await postToken(base, { grant_type: 'authorization_code', client_id: client.client_id,
+    redirect_uri: callback, code, code_verifier: verifier, resource: PUBLIC_URL + '/mcp' });
+  const session = await initSession(base, token.body.access_token);
+  const rpc = (method, params) => mcpPost(base, token.body.access_token,
+    { jsonrpc: '2.0', id: 2, method, params }, { sessionId: session.sessionId });
+  const listed = await rpc('tools/list');
+  const names = listed.body.result.tools.map(tool => tool.name);
+  assert.deepEqual(names, ['watchout_today', 'watchout_item', 'watchout_lesson', 'watchout_plan', 'weight_trend', 'weight_log']);
+  const logged = await rpc('tools/call', { name: 'weight_log', arguments: { weight_kg: 68.5 } });
+  assert.equal(logged.body.result.isError, false);
+  const trend = await rpc('tools/call', { name: 'weight_trend', arguments: {} });
+  assert.equal(trend.body.result.structuredContent.latest_entry.weight_kg, 68.5);
+  const plan = await rpc('tools/call', { name: 'watchout_plan', arguments: { action: 'get' } });
+  assert.equal(plan.body.result.isError, false);
 });

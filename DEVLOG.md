@@ -1,3 +1,12 @@
+## 2026-12-20 Watch-out M2.6（每日体重趋势、聊天菜单精简与快捷声音面板、三层动态计划/短期排期/私教台账、行前清点提醒）
+- 每日体重（`weight_log` + `weight_trend`）：i MCP 新增体重账本（支持记录/改上一笔/撤回上一笔/删除/撤销及 7/30 日均线与每日序列，04:00 跨日边界）并注入 `watchout_today.weight_summary`；`生活空间 → 健康` 顶部新增 `WeightTrendCard`（MCP 单一真源 + 本地 `SharedPreferences` 0ms 缓存、30 日折线、一键记录/改撤）。
+- 入口与菜单减负：聊天右上角新增 `随身林埃` 直达看板；原 3 个独立朗读开关收拢为单一 `声音与朗读` 底部快捷面板 `ChatVoiceQuickSheet`（一键切朗读渠道、切全双工通话模型、跳语音详细设置）；`兴趣` 从聊天菜单迁入 `生活空间` 顶栏 Tab。
+- 三层动态计划与私教课台账：新增 `watchout_plan` 支持通过对话直接修改/回滚 `plan.md`（按章节或全文）与 `outline.json`、管理带起止日期自动过期的短期阶段排期 `overrides.json` 及单日临时换项 `swap_today`，并内置多节康复私教课台账 `pt_ledger.json`（自动计课次/循环建议并生成飞书日记双写摘要）；`随身林埃` 看板新增进度与生效排期卡片。
+- 日程联动行前提醒：`watchout_lesson` 新增 `linked_event` + `lead_minutes`（默认提前 `60/30/10` 分钟），当日存在匹配未跳过日程时自动在各提前节点播报装备清点，点通知「已完成」或跳过日程后自动止报后续节点。
+- 验证：新 MCP 候选 `server.mjs` SHA-256 `d1a2c612`（其余五文件字节不变），Node 42 项测试、相关 Dart `analyze`（0 问题）与 Flutter 66 项测试全过。
+
+---
+
 ## 2026-12-16 MOSS Live 1.1 通话稳定性与转写修复 + Release 包 ADB 日志直读
 - 防误挂断与保活：`MossLiveHandshake` 在真实通话接通后不再将非致命 `error` 一刀切判为断连（仅鉴权/额度/会话失效才中断，普通协议碰撞记警告保活）；MOSS/Gemini WebSocket 补 `20s` `pingInterval` 心跳；静音看门狗接入音频收发、麦克风人声峰值及 `call_timer` 读秒活跃态防误杀；解除 MOSS 控制事件 40 条日志上限；`build.gradle.kts` 禁用 AGP 增量 JNI 合并缓存防止打包陈旧 `libapp.so`。
 - 转写防覆盖与退页必现：修复 `_onMoss` 漏重置 `_userTurnOpen`/`_modelTurnOpen` 导致同方连续两轮发言后句覆盖前句的问题，补齐 MOSS 1.1 `audio_transcript.delta/done` 与 `response.done` 文本兜底；`GptLiveCall` 在挂断、异常断线或退页时立即并发落库 `ensurePersisted()`，消除退回聊天页查库早于写库的空白竞态。

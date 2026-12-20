@@ -78,6 +78,9 @@ test('candidate inline contract: node-only imports, no String.replace tokens, no
     ['watchout_today', 'i.read'],
     ['watchout_item', 'i.write'],
     ['watchout_lesson', 'i.write'],
+    ['watchout_plan', 'i.write'],
+    ['weight_trend', 'i.read'],
+    ['weight_log', 'i.write'],
   ]);
 });
 
@@ -1322,6 +1325,505 @@ test('symlinked workout_session.json is refused on read and write', async t => {
     title: '测试',
     workout_steps: [{title: '动作1'}],
   }), 'watchout_path_forbidden');
+});
+
+test('Feature 1: weight_log & weight_trend ledger, 04:00 boundary, daily_series, undo, summary, and contextBlock', async t => {
+  const env = fixture(t, {clockMs: Date.parse('2026-12-10T07:30:00+08:00')});
+  const {handlers} = env.wt;
+
+  // Empty ledger degrades cleanly
+  const emptyTrend = await handlers.weight_trend({});
+  assert.equal(emptyTrend.today, '2026-12-10');
+  assert.equal(emptyTrend.today_entry, null);
+  assert.equal(emptyTrend.latest_entry, null);
+  assert.equal(emptyTrend.delta_vs_prev_kg, null);
+  assert.equal(emptyTrend.avg_7d_kg, null);
+  assert.deepEqual(emptyTrend.daily_series, []);
+
+  // Validation guards
+  await expectCode(handlers.weight_log({weight_kg: 15}), 'invalid_weight_kg');
+  await expectCode(handlers.weight_log({weight_kg: 301}), 'invalid_weight_kg');
+  await expectCode(handlers.weight_log({weight_kg: 70, body_fat_pct: 2}), 'invalid_body_fat_pct');
+  await expectCode(handlers.weight_log({weight_kg: 70, timing: 'midnight'}), 'invalid_weight_timing');
+  await expectCode(handlers.weight_log({action: 'undo_last'}), 'weight_nothing_to_undo');
+  await expectCode(handlers.weight_log({action: 'void_latest'}), 'weight_entry_not_found');
+
+  // Day 1 morning (2026-12-10) + evening same day
+  const log1 = await handlers.weight_log({
+    weight_kg: 70.456,
+    timing: 'morning',
+    body_fat_pct: 20.16,
+    note: '空腹',
+  });
+  assert.match(log1.entry.id, /^wt_[0-9a-f]{12}$/);
+  assert.equal(log1.entry.date, '2026-12-10');
+  assert.equal(log1.entry.weight_kg, 70.46);
+  assert.equal(log1.entry.body_fat_pct, 20.2);
+  assert.equal(log1.summary.today_kg, 70.46);
+  assert.equal(log1.summary.delta_vs_prev_kg, null);
+
+  env.setClock('2026-12-10T22:00:00+08:00');
+  const log2 = await handlers.weight_log({weight_kg: 71.0, timing: 'evening', note: '晚饭后'});
+  assert.equal(log2.summary.delta_vs_prev_kg, 0.54);
+
+  // 04:00 boundary: 2026-12-11T03:30:00+08:00 still belongs to diary day 2026-12-10
+  env.setClock('2026-12-11T03:30:00+08:00');
+  const early = await handlers.weight_log({weight_kg: 70.8, timing: 'other'});
+  assert.equal(early.entry.date, '2026-12-10');
+
+  // Update latest on 2026-12-10 and clear note via ''
+  const updated = await handlers.weight_log({action: 'update_latest', date: '2026-12-10', weight_kg: 70.5, note: ''});
+  assert.equal(updated.entry.id, early.entry.id);
+  assert.equal(updated.entry.weight_kg, 70.5);
+  assert.equal(updated.entry.note, null);
+
+  // Void that extra entry, then log Day 2 (2026-12-11) and Day 3 (2026-12-12)
+  const voided = await handlers.weight_log({action: 'void_latest', date: '2026-12-10'});
+  assert.equal(voided.entry.id, early.entry.id);
+
+  await handlers.weight_log({date: '2026-12-11', weight_kg: 69.8, timing: 'morning', body_fat_pct: 19.9});
+  env.setClock('2026-12-12T08:00:00+08:00');
+  const log3 = await handlers.weight_log({weight_kg: 69.4, timing: 'morning', body_fat_pct: 19.7});
+  // Old entry outside 7d window affects 30d avg & total_entries, not 7d avg
+  await handlers.weight_log({date: '2026-12-01', weight_kg: 72.0, timing: 'morning'});
+
+  const trend7 = await handlers.weight_trend({days: 7});
+  assert.equal(trend7.today, '2026-12-12');
+  assert.equal(trend7.today_entry.id, log3.entry.id);
+  assert.equal(trend7.latest_entry.weight_kg, 69.4);
+  assert.equal(trend7.previous_entry.weight_kg, 69.8);
+  assert.equal(trend7.delta_vs_prev_kg, -0.4);
+  assert.deepEqual(trend7.daily_series.map(d => [d.date, d.weight_kg]), [
+    ['2026-12-10', 71.0],
+    ['2026-12-11', 69.8],
+    ['2026-12-12', 69.4],
+  ]);
+  // 7d avg uses latest per day: (71.0 + 69.8 + 69.4) / 3 = 70.07
+  assert.equal(trend7.avg_7d_kg, 70.07);
+  // 30d avg includes 2026-12-01 (72.0): (72.0 + 71.0 + 69.8 + 69.4) / 4 = 70.55
+  assert.equal(trend7.avg_30d_kg, 70.55);
+  assert.equal(trend7.min_period_kg, 69.4);
+  assert.equal(trend7.max_period_kg, 71.0);
+  assert.equal(trend7.total_entries, 5);
+  assert.equal(trend7.entries.length, 4);
+
+  // List matches trend
+  const listed = await handlers.weight_log({action: 'list', days: 7});
+  assert.equal(listed.action, 'list');
+  assert.equal(listed.daily_series.length, 3);
+
+  // Delete & undo_last restores entry
+  await handlers.weight_log({action: 'delete', id: log1.entry.id});
+  assert.equal((await handlers.weight_trend({})).total_entries, 4);
+  await handlers.weight_log({action: 'undo_last'});
+  assert.equal((await handlers.weight_trend({})).total_entries, 5);
+
+  // watchout_today.weight_summary & contextBlock include compact weight info <= 360 chars
+  const today = await handlers.watchout_today({});
+  assert.deepEqual(today.weight_summary, {
+    today_kg: 69.4,
+    latest_kg: 69.4,
+    latest_date: '2026-12-12',
+    delta_vs_prev_kg: -0.4,
+    avg_7d_kg: 70.07,
+  });
+  const ctx = env.wt.contextBlock({frontend: 'sesame'});
+  assert.match(ctx.summary, /体重：69\.4kg（较前-0\.4，7日均70\.07）/);
+  assert.ok([...ctx.summary].length <= 360);
+
+  // Sesame empty optional args on weight_log & weight_trend
+  const sesameLog = await handlers.weight_log({action: 'log', weight_kg: 69.2, date: '', timing: '', note: '', id: '', body_fat_pct: null, days: null});
+  assert.equal(sesameLog.entry.timing, 'morning');
+  assert.equal(sesameLog.entry.note, null);
+  assert.equal((await handlers.weight_trend({date: '', days: null})).today_entry.weight_kg, 69.2);
+});
+
+test('Feature 2: watchout_plan editable plan.md, outline.json, expiring overrides, swap_today, and 16-session PT ledger', async t => {
+  // 2026-12-14 is Monday; 2026-12-15 Tue; 2026-12-16 Wed; 2026-12-18 Fri.
+  const env = fixture(t, {withOutline: false, clockMs: Date.parse('2026-12-14T10:00:00+08:00')});
+  const {handlers} = env.wt;
+
+  // 1. Initial get when files do not exist
+  const initial = await handlers.watchout_plan({action: 'get'});
+  assert.equal(initial.plan_available, false);
+  assert.equal(initial.plan_markdown, null);
+  assert.deepEqual(initial.active_overrides, []);
+  assert.equal(initial.pt_summary.configured, false);
+  assert.equal(initial.pt_summary.total_sessions, 16);
+  assert.equal(initial.pt_summary.remaining_sessions, 16);
+  assert.equal(initial.pt_summary.cost_per_session_cny, 421.88);
+  assert.equal(initial.pt_summary.next_suggested_type, 'rehab_correction');
+
+  // 2. Plan editing (replace_all, replace_section, append, undo_plan)
+  const basePlan = [
+    '# 康复与训练基线',
+    '',
+    '## 1. 原则',
+    '无痛原则。',
+    '',
+    '## 2. 每周安排',
+    '周一核心，周二游泳。',
+    '```md',
+    '## 3. 代码块里的伪标题',
+    '```',
+    '',
+    '## 3. 禁忌',
+    '避免弹震拉伸。',
+  ].join('\n');
+  const putAll = await handlers.watchout_plan({action: 'update_plan', plan_mode: 'replace_all', content: basePlan});
+  assert.equal(putAll.plan_available, true);
+  assert.match(putAll.plan_markdown, /周一核心，周二游泳/);
+
+  await expectCode(
+    handlers.watchout_plan({action: 'update_plan', section_heading: '不存在的章节', content: 'x'}),
+    'watchout_plan_section_not_found',
+  );
+
+  // replace_section matches heading containing keyword, keeps original heading when body has no heading, ignores fenced code blocks
+  const replaced = await handlers.watchout_plan({
+    action: 'update_plan',
+    section_heading: '每周安排',
+    content: '周二游泳，周三周五晚上休息。',
+  });
+  assert.match(replaced.plan_markdown, /## 2\. 每周安排\n周二游泳，周三周五晚上休息。/);
+  assert.match(replaced.plan_markdown, /## 3\. 禁忌\n避免弹震拉伸。/);
+
+  const appended = await handlers.watchout_plan({
+    action: 'update_plan',
+    plan_mode: 'append',
+    content: '## 4. 备注\n记录晨僵变化。',
+  });
+  assert.match(appended.plan_markdown, /## 4\. 备注\n记录晨僵变化。/);
+
+  // Undo back through append -> replace_section -> replace_all -> absent
+  await handlers.watchout_plan({action: 'undo_plan'});
+  assert.doesNotMatch((await handlers.watchout_plan({action: 'get'})).plan_markdown, /## 4\. 备注/);
+  await handlers.watchout_plan({action: 'undo_plan'});
+  assert.match((await handlers.watchout_plan({action: 'get'})).plan_markdown, /周一核心，周二游泳/);
+  await handlers.watchout_plan({action: 'undo_plan'});
+  assert.equal((await handlers.watchout_plan({action: 'get'})).plan_available, false);
+
+  // 3. Editable outline.json (upsert creates skeleton, updates item, anchors, remove, undo_outline)
+  await handlers.watchout_plan({
+    action: 'upsert_outline_item',
+    outline_item: {
+      id: 'morning_mobility',
+      title: '晨间热身激活',
+      tier: 'B',
+      time: 'W+15m',
+      category: 'routine',
+      sub_items: ['猫牛式 8 次'],
+    },
+  });
+  await handlers.watchout_plan({
+    action: 'upsert_outline_item',
+    outline_item: {
+      id: 'evening_core_daily',
+      title: '晚间核心训练',
+      tier: 'B',
+      time: '18:30',
+      window_end: '19:30',
+      category: 'training',
+    },
+  });
+  await handlers.watchout_plan({
+    action: 'upsert_outline_item',
+    outline_item: {
+      id: 'swim_tue',
+      title: '晚间游泳训练',
+      tier: 'B',
+      time: '19:00',
+      window_end: '20:00',
+      days: ['tue'],
+      category: 'exercise',
+    },
+  });
+  await handlers.watchout_plan({action: 'update_anchors', wake_weekday: '07:30', bed_fixed: '23:00'});
+  let mon = await handlers.watchout_today({date: '2026-12-14'});
+  assert.equal(mon.anchors.W.time, '07:30');
+  assert.equal(mon.anchors.B.time, '23:00');
+  assert.equal(mon.outline_items.find(i => i.id === 'morning_mobility').time, '07:45');
+
+  // Invalid outline item edit fails closed without corrupting outline.json
+  await expectCode(
+    handlers.watchout_plan({action: 'upsert_outline_item', outline_item: {id: 'bad_win', title: '坏窗口', time: '20:00', window_end: '18:00'}}),
+    'watchout_outline_invalid',
+  );
+  await handlers.watchout_plan({action: 'remove_outline_item', id: 'morning_mobility'});
+  assert.ok(!(await handlers.watchout_today({})).outline_items.some(i => i.id === 'morning_mobility'));
+  await handlers.watchout_plan({action: 'undo_outline'});
+  assert.ok((await handlers.watchout_today({})).outline_items.some(i => i.id === 'morning_mobility'));
+
+  // 4. Expiring schedule overrides (blocked_window shift_to, suppress_item_ids, inject_items, auto-expiry)
+  const internOv = await handlers.watchout_plan({
+    action: 'add_override',
+    title: '实习通勤期晚训顺延',
+    start_date: '2026-12-14',
+    end_date: '2026-12-18',
+    days: ['weekday'],
+    blocked_window: {start: '18:00', end: '20:00', shift_to: '20:30'},
+  });
+  assert.match(internOv.override.id, /^ov_[0-9a-f]{12}$/);
+
+  const partTimeOv = await handlers.watchout_plan({
+    action: 'add_override',
+    title: '周三周五晚兼职排课',
+    start_date: '2026-12-14',
+    end_date: '2026-12-18',
+    days: ['wed', 'fri'],
+    suppress_item_ids: ['evening_core_daily'],
+    inject_items: [{id: 'part_time_class', title: '兼职排课', time: '19:00', tier: 'A', category: 'work'}],
+  });
+
+  // Monday 2026-12-14: evening_core_daily shifted 18:30-19:30 -> 20:30-21:30; morning_mobility (routine) untouched!
+  mon = await handlers.watchout_today({date: '2026-12-14'});
+  const monCore = mon.outline_items.find(i => i.id === 'evening_core_daily');
+  assert.equal(monCore.time, '20:30');
+  assert.equal(monCore.window_end, '21:30');
+  assert.equal(monCore.shifted_from, '18:30');
+  assert.equal(mon.active_overrides.length, 1);
+
+  // Wednesday 2026-12-16: evening_core_daily suppressed, part_time_class injected!
+  const wed = await handlers.watchout_today({date: '2026-12-16'});
+  assert.ok(!wed.outline_items.some(i => i.id === 'evening_core_daily'));
+  const ptClass = wed.outline_items.find(i => i.id === 'part_time_class');
+  assert.ok(ptClass);
+  assert.equal(ptClass.injected, true);
+  assert.equal(wed.active_overrides.length, 2);
+
+  // Saturday 2026-12-19 (after end_date 2026-12-18): overrides auto-expire without deletion!
+  const afterExpiry = await handlers.watchout_today({date: '2026-12-19'});
+  assert.equal(afterExpiry.active_overrides.length, 0);
+  const nextMon = await handlers.watchout_today({date: '2026-12-21'});
+  assert.equal(nextMon.outline_items.find(i => i.id === 'evening_core_daily').time, '18:30');
+  assert.equal((await handlers.watchout_plan({action: 'list_overrides', date: '2026-12-21', include_expired: false})).total, 0);
+  assert.equal((await handlers.watchout_plan({action: 'list_overrides', date: '2026-12-21', include_expired: true})).total, 2);
+
+  // update_override & remove_override & undo_override
+  await handlers.watchout_plan({action: 'update_override', id: partTimeOv.override.id, blocked_window: null, days: []});
+  assert.equal((await handlers.watchout_plan({action: 'list_overrides'})).all_overrides.find(o => o.id === partTimeOv.override.id).days, null);
+  await handlers.watchout_plan({action: 'remove_override', id: partTimeOv.override.id});
+  assert.equal((await handlers.watchout_plan({action: 'list_overrides'})).total, 1);
+  await handlers.watchout_plan({action: 'undo_override'});
+  assert.equal((await handlers.watchout_plan({action: 'list_overrides'})).total, 2);
+
+  // 5. swap_today skips today's swim and injects a single-day PT class without leaking to tomorrow
+  const swapRes = await handlers.watchout_plan({
+    action: 'swap_today',
+    date: '2026-12-15',
+    skip_query: '游泳',
+    add_item: {title: '康复私教课', time: '21:00', category: 'training', tier: 'A'},
+  });
+  assert.equal(swapRes.skipped_items[0].id, 'swim_tue');
+  const tueAfterSwap = await handlers.watchout_today({date: '2026-12-15'});
+  assert.equal(tueAfterSwap.outline_items.find(i => i.id === 'swim_tue').due_state, 'skipped');
+  assert.ok(tueAfterSwap.outline_items.some(i => i.title === '康复私教课' && i.time === '21:00' && i.injected === true));
+  const wedAfterSwap = await handlers.watchout_today({date: '2026-12-16'});
+  assert.ok(!wedAfterSwap.outline_items.some(i => i.title === '康复私教课'));
+
+  // 6. 16-session Rehab PT course ledger
+  await handlers.watchout_plan({
+    action: 'pt_configure',
+    package_name: '合成康复私教包',
+    total_sessions: 16,
+    total_cost_cny: 6400,
+    cycle_note: '2次康复矫正 + 1次核心训练',
+  });
+  const pt1 = await handlers.watchout_plan({
+    action: 'pt_log',
+    date: '2026-12-14',
+    session_type: 'rehab_correction',
+    coach_focus: '骨盆中立位调整与胸椎活动度',
+    movements: '仰卧呼吸 3x8；胸椎旋转 2x10',
+    feeling: '肩背放松明显',
+    pain_score: 2,
+    homework: '每天睡前呼吸练习 5 分钟',
+  });
+  assert.match(pt1.session.id, /^pt_[0-9a-f]{12}$/);
+  assert.equal(pt1.pt_summary.completed_sessions, 1);
+  assert.equal(pt1.pt_summary.remaining_sessions, 15);
+  assert.equal(pt1.pt_summary.cost_per_session_cny, 400);
+  assert.equal(pt1.pt_summary.next_suggested_type, 'rehab_correction');
+  assert.match(pt1.diary_markdown, /【康复私教 #1\/16 · 康复矫正】/);
+  assert.match(pt1.diary_markdown, /- 重点：骨盆中立位调整与胸椎活动度/);
+  assert.match(pt1.diary_markdown, /- 体感与痛感：肩背放松明显；痛感 2\/10/);
+  assert.match(pt1.diary_markdown, /- 课后作业：每天睡前呼吸练习 5 分钟/);
+
+  const pt2 = await handlers.watchout_plan({
+    action: 'pt_log',
+    date: '2026-12-16',
+    session_type: 'rehab_correction',
+    coach_focus: '单腿支撑稳定',
+  });
+  assert.equal(pt2.pt_summary.next_suggested_type, 'core_training');
+
+  const ptUpd = await handlers.watchout_plan({
+    action: 'pt_update_latest',
+    pain_score: 0,
+    feeling: '完全无不适',
+    homework: '',
+  });
+  assert.equal(ptUpd.session.pain_score, 0);
+  assert.equal(ptUpd.session.homework, null);
+  assert.match(ptUpd.diary_markdown, /痛感 0\/10/);
+
+  const pt3 = await handlers.watchout_plan({
+    action: 'pt_log',
+    date: '2026-12-18',
+    session_type: 'core_training',
+    coach_focus: '抗旋转核心控制',
+  });
+  assert.equal(pt3.pt_summary.completed_sessions, 3);
+  assert.equal(pt3.pt_summary.next_suggested_type, 'rehab_correction');
+  assert.equal((await handlers.watchout_today({})).pt_summary.remaining_sessions, 13);
+
+  await handlers.watchout_plan({action: 'pt_delete', id: pt3.session.id});
+  assert.equal((await handlers.watchout_plan({action: 'pt_list'})).sessions.length, 2);
+  await handlers.watchout_plan({action: 'pt_undo'});
+  assert.equal((await handlers.watchout_plan({action: 'pt_list'})).sessions.length, 3);
+});
+
+test('Feature 3: watchout_lesson linked_event & lead_minutes pre-departure packing projection, override inject, skip/done cancellation', async t => {
+  // 2026-12-15 is Tuesday (swim_session at 19:00); 2026-12-16 is Wednesday (no swim).
+  const env = fixture(t, {withOutline: false, clockMs: Date.parse('2026-12-15T10:00:00+08:00')});
+  writeFileSync(join(env.watchoutDir, 'outline.json'), JSON.stringify(SYNTHETIC_DAILY_OUTLINE_V1, null, 2));
+  const {handlers} = env.wt;
+
+  // Add swim packing reminder with linked_event (default lead_minutes [60, 30, 10]) and mention '美团' to ensure NO false app auto-binding
+  const swimPack = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '游泳前带齐装备（含美团买的泳镜）',
+    advice: '核对 14 样装备：泳镜、泳帽、毛巾、拖鞋等',
+    linked_event: '游泳',
+  });
+  assert.equal(swimPack.lesson.linked_event, '游泳');
+  assert.deepEqual(swimPack.lesson.lead_minutes, [60, 30, 10]);
+  assert.deepEqual(swimPack.lesson.app_packages, []);
+
+  // Custom unordered lead_minutes are deduped & sorted descending
+  const ptPack = await handlers.watchout_lesson({
+    action: 'add',
+    trigger: '私教课前准备',
+    advice: '带水杯、换洗衣物和护具',
+    linked_event: '私教',
+    lead_minutes: [15, 45, 15, 5],
+  });
+  assert.deepEqual(ptPack.lesson.lead_minutes, [45, 15, 5]);
+
+  // Tuesday 2026-12-15 has swim_session at 19:00 -> applies_today: true with lead_times 18:00, 18:30, 18:50
+  const tue = await handlers.watchout_today({date: '2026-12-15'});
+  const tueSwimPack = tue.active_lessons.find(l => l.id === swimPack.lesson.id);
+  assert.equal(tueSwimPack.applies_today, true);
+  assert.equal(tueSwimPack.matched_event_title, '泳池有氧游泳训练');
+  assert.equal(tueSwimPack.matched_event_time, '19:00');
+  assert.deepEqual(tueSwimPack.lead_times, ['18:00', '18:30', '18:50']);
+  assert.deepEqual(tueSwimPack.resolved_lead_times, [
+    {lead_minutes: 60, time: '18:00'},
+    {lead_minutes: 30, time: '18:30'},
+    {lead_minutes: 10, time: '18:50'},
+  ]);
+  const tuePtPack = tue.active_lessons.find(l => l.id === ptPack.lesson.id);
+  assert.equal(tuePtPack.applies_today, false);
+  assert.deepEqual(tuePtPack.lead_times, []);
+
+  // Wednesday 2026-12-16 has NO swim -> applies_today: false
+  const wed = await handlers.watchout_today({date: '2026-12-16'});
+  const wedSwimPack = wed.active_lessons.find(l => l.id === swimPack.lesson.id);
+  assert.equal(wedSwimPack.applies_today, false);
+  assert.deepEqual(wedSwimPack.lead_times, []);
+  assert.equal(wedSwimPack.matched_event_title, null);
+  assert.equal(wedSwimPack.matched_event_time, null);
+
+  // Inject morning swim at 08:30 on Wednesday via swap_today -> packing reminder activates automatically!
+  await handlers.watchout_plan({
+    action: 'swap_today',
+    date: '2026-12-16',
+    add_item: {id: 'wed_morning_swim', title: '今日早间游泳', time: '08:30', category: 'exercise'},
+  });
+  const wedWithSwim = await handlers.watchout_today({date: '2026-12-16'});
+  const wedSwimActive = wedWithSwim.active_lessons.find(l => l.id === swimPack.lesson.id);
+  assert.equal(wedSwimActive.applies_today, true);
+  assert.equal(wedSwimActive.matched_event_title, '今日早间游泳');
+  assert.equal(wedSwimActive.matched_event_time, '08:30');
+  assert.deepEqual(wedSwimActive.lead_times, ['07:30', '08:00', '08:20']);
+
+  // Skipping today's swim immediately turns off the packing reminder!
+  await handlers.watchout_plan({action: 'swap_today', date: '2026-12-16', skip_query: '游泳'});
+  const wedAfterSkip = await handlers.watchout_today({date: '2026-12-16'});
+  assert.equal(wedAfterSkip.active_lessons.find(l => l.id === swimPack.lesson.id).applies_today, false);
+  assert.deepEqual(wedAfterSkip.active_lessons.find(l => l.id === swimPack.lesson.id).lead_times, []);
+
+  // Also works with temporary day.items having ISO due_at, and clears when marked done
+  const tempPt = await handlers.watchout_item({
+    action: 'add',
+    date: '2026-12-16',
+    title: '临时康复私教评估',
+    due_at: '2026-12-16T20:00:00+08:00',
+  });
+  const wedWithTempPt = await handlers.watchout_today({date: '2026-12-16'});
+  const activePtPack = wedWithTempPt.active_lessons.find(l => l.id === ptPack.lesson.id);
+  assert.equal(activePtPack.applies_today, true);
+  assert.equal(activePtPack.matched_event_time, '20:00');
+  assert.deepEqual(activePtPack.lead_times, ['19:15', '19:45', '19:55']);
+
+  await handlers.watchout_item({action: 'done', date: '2026-12-16', id: tempPt.item.id});
+  assert.equal((await handlers.watchout_today({date: '2026-12-16'})).active_lessons.find(l => l.id === ptPack.lesson.id).applies_today, false);
+
+  // Update clearing linked_event: '' clears lead_minutes too; undo_last restores both
+  const cleared = await handlers.watchout_lesson({action: 'update', id: swimPack.lesson.id, linked_event: ''});
+  assert.equal(cleared.lesson.linked_event, null);
+  assert.equal(cleared.lesson.lead_minutes, null);
+  await handlers.watchout_lesson({action: 'undo_last'});
+  const listAfterUndo = await handlers.watchout_lesson({action: 'list'});
+  const restored = listAfterUndo.lessons.find(l => l.id === swimPack.lesson.id);
+  assert.equal(restored.linked_event, '游泳');
+  assert.deepEqual(restored.lead_minutes, [60, 30, 10]);
+
+  // Update clearing lead_minutes: []
+  const clearedLeads = await handlers.watchout_lesson({action: 'update', id: ptPack.lesson.id, lead_minutes: []});
+  assert.equal(clearedLeads.lesson.linked_event, '私教');
+  assert.equal(clearedLeads.lesson.lead_minutes, null);
+
+  // Validation errors
+  await expectCode(
+    handlers.watchout_lesson({action: 'add', trigger: '测试', advice: '建议', linked_event: '游泳', lead_minutes: [0]}),
+    'invalid_watchout_lead_minutes',
+  );
+  await expectCode(
+    handlers.watchout_lesson({action: 'add', trigger: '测试', advice: '建议', linked_event: '游泳', lead_minutes: [10, 20, 30, 40, 50, 60]}),
+    'invalid_watchout_lead_minutes',
+  );
+});
+
+test('symlinked M2.6 files (weight.json, plan.md, overrides.json, pt_ledger.json) are refused', async t => {
+  const env = fixture(t, {clockMs: Date.parse('2026-12-14T19:00:00+08:00')});
+  const outside = mkdtempSync(join(tmpdir(), 'watchout-m26-outside-'));
+  t.after(() => rmSync(outside, {recursive: true, force: true}));
+  const targets = [
+    ['weight.json', JSON.stringify({format: 'watchout-weight-v1', entries: []})],
+    ['plan.md', '# secret\n'],
+    ['overrides.json', JSON.stringify({format: 'watchout-overrides-v1', items: []})],
+    ['pt_ledger.json', JSON.stringify({format: 'watchout-pt-v1', sessions: []})],
+  ];
+  try {
+    for (const [name, content] of targets) {
+      const secret = join(outside, name);
+      writeFileSync(secret, content);
+      symlinkSync(secret, join(env.watchoutDir, name));
+    }
+  } catch (error) {
+    if (error.code === 'EPERM') {
+      t.skip('Windows symlink privilege not enabled in this environment');
+      return;
+    }
+    throw error;
+  }
+  await expectCode(env.wt.handlers.weight_trend({}), 'watchout_path_forbidden');
+  await expectCode(env.wt.handlers.weight_log({weight_kg: 70}), 'watchout_path_forbidden');
+  await expectCode(env.wt.handlers.watchout_plan({action: 'get'}), 'watchout_path_forbidden');
+  await expectCode(env.wt.handlers.watchout_plan({action: 'update_plan', content: 'x'}), 'watchout_path_forbidden');
+  await expectCode(env.wt.handlers.watchout_plan({action: 'list_overrides'}), 'watchout_path_forbidden');
+  await expectCode(env.wt.handlers.watchout_plan({action: 'pt_list'}), 'watchout_path_forbidden');
 });
 
 

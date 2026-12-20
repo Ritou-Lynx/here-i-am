@@ -244,6 +244,9 @@ class WatchoutDashboardSnapshot {
     this.recentLogs = const [],
     this.activeWorkout,
     this.lessons = const [],
+    this.ptSummary,
+    this.activeOverrides = const [],
+    this.weightSummary,
   });
 
   final bool enabled;
@@ -259,6 +262,9 @@ class WatchoutDashboardSnapshot {
   final List<WatchoutLogEntry> recentLogs;
   final WatchoutActiveWorkout? activeWorkout;
   final List<WatchoutLesson> lessons;
+  final WatchoutPtSummary? ptSummary;
+  final List<WatchoutOverrideSummary> activeOverrides;
+  final WatchoutWeightSummary? weightSummary;
 }
 
 typedef WatchoutCompanionController = WatchoutSettingsController;

@@ -13,6 +13,7 @@ const iMcpReadTools = <String>{
   'food_day',
   'expense_day',
   'watchout_today',
+  'weight_trend',
 };
 
 const _notConnectedMessage = '还没连接 i MCP，请到设置里连接';
@@ -35,7 +36,8 @@ Tool buildIMcpQueryTool({IMcpQueryService? service}) {
 - heart_rate：历史心率或睡眠数据。
 - food_day：某日饮食；参数 date。
 - expense_day：记录在 i MCP 共同账本中的某日花销与合计；参数 date。
-- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed、include_weekly、include_plan（传 include_plan: true 可读取固定康复/训练底稿 plan_markdown 与一步一报带练规范；同时返回 active_workout 记录当前进行中的训练单进度，断线重连或中途插话后可随时核对练到第几项第几组）。
+- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed、include_weekly、include_plan（传 include_plan: true 可读取固定康复/训练底稿 plan_markdown 与一步一报带练规范；同时返回 active_workout 记录当前进行中的训练单进度，以及 pt_summary 康复私教课剩余节数、active_overrides 短期排期覆盖、weight_summary 今日体重）。
+- weight_trend：查看每日体重记录、较上次增减、7日/30日均值与趋势曲线。
 
 查不到就如实说没有，不要编造。引用日记内容时说明来自哪一天。''',
     parameters: {

@@ -662,6 +662,28 @@ String watchoutFriendlyAppLabel(String packageName) {
 
 typedef WatchoutLesson = WatchoutLessonSnapshot;
 
+class WatchoutResolvedLeadTime {
+  const WatchoutResolvedLeadTime({
+    required this.leadMinutes,
+    required this.time,
+  });
+
+  final int leadMinutes;
+  final String time;
+
+  factory WatchoutResolvedLeadTime.fromJson(Map<String, dynamic> json) {
+    return WatchoutResolvedLeadTime(
+      leadMinutes: _nonNegativeInt(json['lead_minutes'], 0),
+      time: _nullableString(json['time']) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'lead_minutes': leadMinutes,
+        'time': time,
+      };
+}
+
 class WatchoutLessonSnapshot {
   const WatchoutLessonSnapshot({
     required this.id,
@@ -675,6 +697,11 @@ class WatchoutLessonSnapshot {
     this.days,
     this.appliesToday = true,
     this.enabled = true,
+    this.linkedEvent,
+    this.leadMinutes = const [],
+    this.resolvedLeadTimes = const [],
+    this.matchedEventTitle,
+    this.matchedEventTime,
   });
 
   final String id;
@@ -688,13 +715,23 @@ class WatchoutLessonSnapshot {
   final List<String>? days;
   final bool appliesToday;
   final bool enabled;
+  final String? linkedEvent;
+  final List<int> leadMinutes;
+  final List<WatchoutResolvedLeadTime> resolvedLeadTimes;
+  final String? matchedEventTitle;
+  final String? matchedEventTime;
 
-  String get categoryLabel => switch (category) {
-        'food_blacklist' => '外卖避雷',
-        'food_whitelist' => '好吃复购',
-        'experience' => '生活经验',
-        _ => (time != null && time!.isNotEmpty) ? '定时提醒' : '情境提醒',
-      };
+  String get categoryLabel {
+    if (linkedEvent != null && linkedEvent!.isNotEmpty) {
+      return '行前清单（$linkedEvent）';
+    }
+    return switch (category) {
+      'food_blacklist' => '外卖避雷',
+      'food_whitelist' => '好吃复购',
+      'experience' => '生活经验',
+      _ => (time != null && time!.isNotEmpty) ? '定时提醒' : '情境提醒',
+    };
+  }
 
   /// Deduplicated user-friendly app names mapped from [appPackages].
   List<String> get friendlyAppLabels {
@@ -735,6 +772,14 @@ class WatchoutLessonSnapshot {
           ? json['applies_today'] as bool
           : true,
       enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
+      linkedEvent: _nullableString(json['linked_event']),
+      leadMinutes: _positiveIntList(json['lead_minutes']),
+      resolvedLeadTimes: _mapList(
+        json['resolved_lead_times'],
+        WatchoutResolvedLeadTime.fromJson,
+      ).where((e) => e.leadMinutes > 0 && e.time.isNotEmpty).toList(),
+      matchedEventTitle: _nullableString(json['matched_event_title']),
+      matchedEventTime: _nullableString(json['matched_event_time']),
     );
   }
 
@@ -750,6 +795,13 @@ class WatchoutLessonSnapshot {
         if (days != null) 'days': days,
         'applies_today': appliesToday,
         'enabled': enabled,
+        if (linkedEvent != null) 'linked_event': linkedEvent,
+        if (leadMinutes.isNotEmpty) 'lead_minutes': leadMinutes,
+        if (resolvedLeadTimes.isNotEmpty)
+          'resolved_lead_times':
+              resolvedLeadTimes.map((e) => e.toJson()).toList(),
+        if (matchedEventTitle != null) 'matched_event_title': matchedEventTitle,
+        if (matchedEventTime != null) 'matched_event_time': matchedEventTime,
       };
 }
 
@@ -813,6 +865,168 @@ class WatchoutActiveWorkout {
       };
 }
 
+class WatchoutPtSummary {
+  const WatchoutPtSummary({
+    this.packageName,
+    this.totalSessions = 0,
+    this.completedSessions = 0,
+    this.remainingSessions = 0,
+    this.costPerSessionCny,
+    this.cycleNote,
+    this.nextSuggestedType,
+    this.latestSessionFocus,
+    this.latestSessionDate,
+    this.latestHomework,
+  });
+
+  final String? packageName;
+  final int totalSessions;
+  final int completedSessions;
+  final int remainingSessions;
+  final double? costPerSessionCny;
+  final String? cycleNote;
+  final String? nextSuggestedType;
+  final String? latestSessionFocus;
+  final String? latestSessionDate;
+  final String? latestHomework;
+
+  static WatchoutPtSummary? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final map =
+        raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+    if (map['configured'] == false) {
+      return null;
+    }
+    if (map['configured'] != true && map['total_sessions'] == null) {
+      return null;
+    }
+    return WatchoutPtSummary.fromJson(map);
+  }
+
+  factory WatchoutPtSummary.fromJson(Map<String, dynamic> json) {
+    final total = _nonNegativeInt(json['total_sessions'], 0);
+    final completed = _nonNegativeInt(json['completed_sessions'], 0);
+    final fallbackRemaining = total > completed ? total - completed : 0;
+    final rawLatest = json['latest_session'];
+    final latestMap = rawLatest is Map ? rawLatest : null;
+    return WatchoutPtSummary(
+      packageName: _nullableString(json['package_name']),
+      totalSessions: total,
+      completedSessions: completed,
+      remainingSessions:
+          _nonNegativeInt(json['remaining_sessions'], fallbackRemaining),
+      costPerSessionCny: _doubleOrNull(json['cost_per_session_cny']),
+      cycleNote: _nullableString(json['cycle_note']),
+      nextSuggestedType: _nullableString(json['next_suggested_type']),
+      latestSessionFocus: _nullableString(json['latest_session_focus']) ??
+          _nullableString(latestMap?['coach_focus']),
+      latestSessionDate: _nullableString(json['latest_session_date']) ??
+          _nullableString(latestMap?['date']),
+      latestHomework: _nullableString(json['latest_homework']) ??
+          _nullableString(latestMap?['homework']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'configured': true,
+        if (packageName != null) 'package_name': packageName,
+        'total_sessions': totalSessions,
+        'completed_sessions': completedSessions,
+        'remaining_sessions': remainingSessions,
+        if (costPerSessionCny != null)
+          'cost_per_session_cny': costPerSessionCny,
+        if (cycleNote != null) 'cycle_note': cycleNote,
+        if (nextSuggestedType != null) 'next_suggested_type': nextSuggestedType,
+        if (latestSessionFocus != null)
+          'latest_session_focus': latestSessionFocus,
+        if (latestSessionDate != null) 'latest_session_date': latestSessionDate,
+        if (latestHomework != null) 'latest_homework': latestHomework,
+      };
+}
+
+class WatchoutOverrideSummary {
+  const WatchoutOverrideSummary({
+    required this.id,
+    required this.title,
+    this.startDate,
+    this.endDate,
+    this.days,
+  });
+
+  final String id;
+  final String title;
+  final String? startDate;
+  final String? endDate;
+  final List<String>? days;
+
+  factory WatchoutOverrideSummary.fromJson(Map<String, dynamic> json) {
+    return WatchoutOverrideSummary(
+      id: _nullableString(json['id']) ?? '',
+      title: _nullableString(json['title']) ?? '',
+      startDate: _nullableString(json['start_date']),
+      endDate: _nullableString(json['end_date']),
+      days: _stringListOrNull(json['days']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        if (startDate != null) 'start_date': startDate,
+        if (endDate != null) 'end_date': endDate,
+        if (days != null) 'days': days,
+      };
+}
+
+class WatchoutWeightSummary {
+  const WatchoutWeightSummary({
+    this.todayKg,
+    this.latestKg,
+    this.latestDate,
+    this.deltaVsPrevKg,
+    this.avg7dKg,
+  });
+
+  final double? todayKg;
+  final double? latestKg;
+  final String? latestDate;
+  final double? deltaVsPrevKg;
+  final double? avg7dKg;
+
+  static WatchoutWeightSummary? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final map =
+        raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+    final summary = WatchoutWeightSummary.fromJson(map);
+    if (summary.todayKg == null &&
+        summary.latestKg == null &&
+        summary.latestDate == null &&
+        summary.deltaVsPrevKg == null &&
+        summary.avg7dKg == null) {
+      return null;
+    }
+    return summary;
+  }
+
+  factory WatchoutWeightSummary.fromJson(Map<String, dynamic> json) {
+    return WatchoutWeightSummary(
+      todayKg: _doubleOrNull(json['today_kg']),
+      latestKg: _doubleOrNull(json['latest_kg']),
+      latestDate: _nullableString(json['latest_date']),
+      deltaVsPrevKg: _doubleOrNull(json['delta_vs_prev_kg']),
+      avg7dKg: _doubleOrNull(json['avg_7d_kg']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (todayKg != null) 'today_kg': todayKg,
+        if (latestKg != null) 'latest_kg': latestKg,
+        if (latestDate != null) 'latest_date': latestDate,
+        if (deltaVsPrevKg != null) 'delta_vs_prev_kg': deltaVsPrevKg,
+        if (avg7dKg != null) 'avg_7d_kg': avg7dKg,
+      };
+}
+
 class WatchoutTodaySnapshot {
   const WatchoutTodaySnapshot({
     required this.date,
@@ -831,6 +1045,9 @@ class WatchoutTodaySnapshot {
     this.caps = const WatchoutCapsSnapshot(),
     this.activeLessons = const [],
     this.activeWorkout,
+    this.ptSummary,
+    this.activeOverrides = const [],
+    this.weightSummary,
   });
 
   final String date;
@@ -849,6 +1066,9 @@ class WatchoutTodaySnapshot {
   final WatchoutCapsSnapshot caps;
   final List<WatchoutLessonSnapshot> activeLessons;
   final WatchoutActiveWorkout? activeWorkout;
+  final WatchoutPtSummary? ptSummary;
+  final List<WatchoutOverrideSummary> activeOverrides;
+  final WatchoutWeightSummary? weightSummary;
 
   WatchoutTodaySnapshot copyWith({
     WatchoutModeSnapshot? mode,
@@ -856,6 +1076,9 @@ class WatchoutTodaySnapshot {
     List<WatchoutTempItemSnapshot>? items,
     WatchoutActiveWorkout? activeWorkout,
     bool clearActiveWorkout = false,
+    WatchoutPtSummary? ptSummary,
+    List<WatchoutOverrideSummary>? activeOverrides,
+    WatchoutWeightSummary? weightSummary,
   }) {
     return WatchoutTodaySnapshot(
       date: date,
@@ -875,6 +1098,9 @@ class WatchoutTodaySnapshot {
       activeLessons: activeLessons,
       activeWorkout:
           clearActiveWorkout ? null : (activeWorkout ?? this.activeWorkout),
+      ptSummary: ptSummary ?? this.ptSummary,
+      activeOverrides: activeOverrides ?? this.activeOverrides,
+      weightSummary: weightSummary ?? this.weightSummary,
     );
   }
 
@@ -917,6 +1143,12 @@ class WatchoutTodaySnapshot {
         WatchoutLessonSnapshot.fromJson,
       ),
       activeWorkout: WatchoutActiveWorkout.tryFromJson(json['active_workout']),
+      ptSummary: WatchoutPtSummary.tryFromJson(json['pt_summary']),
+      activeOverrides: _mapList(
+        json['active_overrides'],
+        WatchoutOverrideSummary.fromJson,
+      ),
+      weightSummary: WatchoutWeightSummary.tryFromJson(json['weight_summary']),
     );
   }
 
@@ -940,6 +1172,10 @@ class WatchoutTodaySnapshot {
         'caps': caps.toJson(),
         'active_lessons': activeLessons.map((e) => e.toJson()).toList(),
         if (activeWorkout != null) 'active_workout': activeWorkout!.toJson(),
+        if (ptSummary != null) 'pt_summary': ptSummary!.toJson(),
+        if (activeOverrides.isNotEmpty)
+          'active_overrides': activeOverrides.map((e) => e.toJson()).toList(),
+        if (weightSummary != null) 'weight_summary': weightSummary!.toJson(),
       };
 }
 
@@ -1324,6 +1560,23 @@ int _nonNegativeInt(Object? value, int fallback) {
 int? _intOrNull(Object? value) {
   if (value is num) return value.toInt();
   return null;
+}
+
+double? _doubleOrNull(Object? value) {
+  if (value is num) return value.toDouble();
+  return null;
+}
+
+List<int> _positiveIntList(Object? raw) {
+  if (raw is! List) return const [];
+  final out = <int>[];
+  for (final item in raw) {
+    if (item is num) {
+      final v = item.toInt();
+      if (v > 0) out.add(v);
+    }
+  }
+  return out;
 }
 
 List<String> _stringList(Object? raw) {

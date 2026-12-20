@@ -361,6 +361,7 @@ class WatchoutEngine {
       for (final lesson in snapshot.activeLessons) {
         if (proactiveUsed >= caps.dailyProactive) break;
         if (!lesson.enabled || !lesson.appliesToday) continue;
+        if (lesson.resolvedLeadTimes.isNotEmpty) continue;
         if (scheduledLessons.contains(lesson.id)) continue;
 
         final targetHhmm = lesson.resolvedTime ??
@@ -381,6 +382,73 @@ class WatchoutEngine {
           ),
         );
         scheduledLessons.add(lesson.id);
+        proactiveUsed += 1;
+      }
+    }
+
+    // 5c. Contextual lessons: event-linked pre-departure packing reminders.
+    if (snapshotMatchesDay) {
+      for (final lesson in snapshot.activeLessons) {
+        if (!lesson.enabled || !lesson.appliesToday) continue;
+        if (lesson.resolvedLeadTimes.isEmpty) continue;
+
+        final packItemId = 'lesson_pack:${lesson.id}';
+        final packDelivery = deliveries[packItemId];
+        if (packDelivery?.acknowledged == true) continue;
+        final snoozeUntilMs = packDelivery?.localSnoozeUntilMs;
+        if (snoozeUntilMs != null && nowMs < snoozeUntilMs) continue;
+
+        final matchedEventLogicalMin =
+            watchoutLogicalMinutesOfHhmm(lesson.matchedEventTime);
+        final dueLeads = <WatchoutResolvedLeadTime>[];
+
+        for (final lead in lesson.resolvedLeadTimes) {
+          final key = 'lesson_lead:${lesson.id}:${lead.leadMinutes}';
+          if (scheduledLessons.contains(key)) continue;
+
+          final leadLogicalMin = watchoutLogicalMinutesOfHhmm(lead.time);
+          if (leadLogicalMin == null) continue;
+
+          if (matchedEventLogicalMin != null &&
+              nowLogicalMin > matchedEventLogicalMin) {
+            scheduledLessons.add(key);
+            continue;
+          }
+
+          if (nowLogicalMin < leadLogicalMin) continue;
+
+          if (nowLogicalMin - leadLogicalMin > 25) {
+            scheduledLessons.add(key);
+            continue;
+          }
+
+          dueLeads.add(lead);
+        }
+
+        if (dueLeads.isEmpty) continue;
+        if (proactiveUsed >= caps.dailyProactive) break;
+
+        dueLeads.sort((a, b) => a.leadMinutes.compareTo(b.leadMinutes));
+        final selected = dueLeads.first;
+        for (final lead in dueLeads) {
+          scheduledLessons.add('lesson_lead:${lesson.id}:${lead.leadMinutes}');
+        }
+
+        final eventTimePart = lesson.matchedEventTime ?? '';
+        final eventName =
+            lesson.matchedEventTitle ?? lesson.linkedEvent ?? '日程';
+        requests.add(
+          WatchoutNudgeRequest(
+            id: '$diaryDate:lesson_lead:${lesson.id}:${selected.leadMinutes}',
+            title: lesson.trigger,
+            spokenText:
+                '距离$eventTimePart$eventName还有${selected.leadMinutes}分钟：${lesson.advice}',
+            tier: WatchoutTier.c,
+            itemId: packItemId,
+            escalateToCall: false,
+            allowQuickActions: true,
+          ),
+        );
         proactiveUsed += 1;
       }
     }

@@ -16,9 +16,10 @@ void main() {
       expect(tool.name, 'i_query');
       expect(tool.parameterMode, ToolParameterMode.object);
       expect(iMcpReadTools, contains('watchout_today'));
+      expect(iMcpReadTools, contains('weight_trend'));
       expect(
         ((tool.parameters['properties'] as Map)['tool'] as Map)['enum'],
-        contains('watchout_today'),
+        containsAll(['watchout_today', 'weight_trend']),
       );
       expect(
         tool.description,
@@ -26,10 +27,31 @@ void main() {
           '- watchout_today：今日主线注意事项、一日大纲进度、待跟进事项与情境教训；可选参数 date、include_completed、include_weekly、include_plan',
         ),
       );
+      expect(tool.description, contains('pt_summary'));
+      expect(tool.description, contains('active_overrides'));
+      expect(tool.description, contains('weight_summary'));
+      expect(tool.description, contains('weight_trend'));
       expect(
         tool.description,
         contains('记录在 i MCP 共同账本中的某日花销与合计'),
       );
+    });
+
+    test('forwards weight_trend arguments unchanged', () async {
+      final fake = _FakeIMcpQueryService(
+        connected: true,
+        resultText: '近7日均值 54.5kg',
+      );
+      final args = <String, dynamic>{'days': 7};
+
+      final output = await buildIMcpQueryTool(service: fake).executable!({
+        'tool': 'weight_trend',
+        'arguments': args,
+      });
+
+      expect(output, '近7日均值 54.5kg');
+      expect(fake.calls, ['weight_trend']);
+      expect(fake.lastArguments, args);
     });
 
     test('forwards watchout_today arguments unchanged', () async {
@@ -68,7 +90,7 @@ void main() {
   });
 
   group('buildIMcpActionTool', () {
-    test('exposes exact 7-tool controlled write allowlist without chat/memory tools', () {
+    test('exposes exact 9-tool controlled write allowlist without chat/memory tools', () {
       final tool = buildIMcpActionTool(
         service: _FakeIMcpQueryService(connected: false),
       );
@@ -85,6 +107,8 @@ void main() {
           'life_profile',
           'watchout_item',
           'watchout_lesson',
+          'watchout_plan',
+          'weight_log',
         }),
       );
       expect(iMcpWriteTools, isNot(contains('i_chat_turn')));
@@ -99,9 +123,20 @@ void main() {
         expect(tool.description, contains(allowed));
       }
       expect(tool.description, contains('undo_last'));
+      // watchout_lesson add requires trigger + advice. The description must
+      // document them so the model stops guessing content/text/title and
+      // looping on invalid_request until max turns (silent no-reply bug).
+      expect(tool.description, contains('trigger'));
+      expect(tool.description, contains('advice'));
+      expect(tool.description, contains('linked_event'));
+      expect(tool.description, contains('lead_minutes'));
+      expect(tool.description, contains('swap_today'));
+      expect(tool.description, contains('add_override'));
+      expect(tool.description, contains('pt_log'));
+      expect(tool.description, contains('weight_kg'));
     });
 
-    test('calls all 7 allowlisted write tools and forwards arguments', () async {
+    test('calls all 9 allowlisted write tools and forwards arguments', () async {
       final samplePayloads = <String, Map<String, dynamic>>{
         'food_log': {'action': 'log', 'items': '牛肉面', 'meal': 'lunch'},
         'expense_log': {'action': 'log', 'amount': 28.5, 'item': '牛肉面'},
@@ -109,7 +144,19 @@ void main() {
         'life_todo': {'action': 'done', 'id': 'todo-1'},
         'life_profile': {'action': 'set', 'key': 'allergies', 'value': '无'},
         'watchout_item': {'action': 'add', 'title': '锁车确认'},
-        'watchout_lesson': {'action': 'add', 'trigger': '网购下单', 'lesson': '核对收货地址'},
+        'watchout_lesson': {
+          'action': 'add',
+          'trigger': '网购下单',
+          'advice': '核对收货地址',
+          'linked_event': '游泳',
+          'lead_minutes': [60, 30, 10],
+        },
+        'watchout_plan': {
+          'action': 'swap_today',
+          'remove_title': '游泳',
+          'add_title': '居家拉伸',
+        },
+        'weight_log': {'action': 'log', 'weight_kg': 54.2},
       };
 
       expect(samplePayloads.keys.toSet(), equals(iMcpWriteTools));

@@ -412,6 +412,10 @@ class WatchoutCompanionService
       recentLogs: state.recentLogs,
       activeWorkout: snapshotMatchesDay ? snapshot.activeWorkout : null,
       lessons: lessons,
+      ptSummary: snapshot?.ptSummary,
+      activeOverrides:
+          snapshotMatchesDay ? snapshot.activeOverrides : const [],
+      weightSummary: snapshot?.weightSummary,
     );
   }
 

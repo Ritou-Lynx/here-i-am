@@ -240,6 +240,9 @@ class _FakeWatchoutSettingsController implements WatchoutSettingsController {
     List<WatchoutLogEntry>? recentLogs,
     WatchoutActiveWorkout? activeWorkout,
     List<WatchoutLesson>? lessons,
+    WatchoutPtSummary? ptSummary,
+    List<WatchoutOverrideSummary>? activeOverrides,
+    WatchoutWeightSummary? weightSummary,
   }) {
     return WatchoutDashboardSnapshot(
       enabled: enabled ?? snapshot.enabled,
@@ -258,6 +261,9 @@ class _FakeWatchoutSettingsController implements WatchoutSettingsController {
       recentLogs: recentLogs ?? snapshot.recentLogs,
       activeWorkout: activeWorkout ?? snapshot.activeWorkout,
       lessons: lessons ?? snapshot.lessons,
+      ptSummary: ptSummary ?? snapshot.ptSummary,
+      activeOverrides: activeOverrides ?? snapshot.activeOverrides,
+      weightSummary: weightSummary ?? snapshot.weightSummary,
     );
   }
 }
@@ -593,6 +599,102 @@ void main() {
     expect(find.text('逛淘宝买日用品'), findsOneWidget);
     expect(find.text('记得核对最新收货地址'), findsOneWidget);
     expect(find.text('淘宝'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('renders event-linked packing lesson chips on narrow screen without overflow',
+      (tester) async {
+    final fake = _FakeWatchoutSettingsController(
+      initial: const WatchoutDashboardSnapshot(
+        enabled: true,
+        placeMode: WatchoutPlaceMode.outing,
+        disturbMode: WatchoutDisturbMode.normal,
+        packageTriggerEnabled: true,
+        usageAccessGranted: true,
+        dailyCallCap: 3,
+        callsUsedToday: 0,
+        lessons: [
+          WatchoutLesson(
+            id: 'ls_swim',
+            trigger: '游泳行前清点',
+            advice: '泳衣、泳镜、防水耳机、护手霜',
+            category: 'reminder',
+            linkedEvent: '游泳',
+            leadMinutes: [60, 30, 10],
+            matchedEventTitle: '晚间游泳',
+            matchedEventTime: '19:00',
+            enabled: true,
+          ),
+        ],
+      ),
+    );
+    await pumpWatchoutPage(tester, controller: fake);
+
+    await tester.scrollUntilVisible(
+      find.text('游泳行前清点'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    expect(find.text('行前清单（游泳）'), findsOneWidget);
+    expect(find.text('关联：游泳（提前 60/30/10 分钟）'), findsOneWidget);
+    expect(find.text('今日 19:00 生效'), findsOneWidget);
+    expect(find.text('泳衣、泳镜、防水耳机、护手霜'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('renders PT course progress and expiring schedule overrides card',
+      (tester) async {
+    final fake = _FakeWatchoutSettingsController(
+      initial: const WatchoutDashboardSnapshot(
+        enabled: true,
+        placeMode: WatchoutPlaceMode.outing,
+        disturbMode: WatchoutDisturbMode.normal,
+        packageTriggerEnabled: true,
+        usageAccessGranted: true,
+        dailyCallCap: 2,
+        callsUsedToday: 0,
+        ptSummary: WatchoutPtSummary(
+          packageName: '健身房康复私教',
+          totalSessions: 16,
+          completedSessions: 1,
+          remainingSessions: 15,
+          nextSuggestedType: 'rehab_correction',
+          latestSessionDate: '2026-12-21',
+          latestSessionFocus: '骨盆中立位与呼吸激活',
+          latestHomework: '死虫式 2x8 次',
+        ),
+        activeOverrides: [
+          WatchoutOverrideSummary(
+            id: 'ov_intern',
+            title: '实习上班+通勤 10:00-21:00 无地面训练',
+            startDate: '2026-12-20',
+            endDate: '2027-02-20',
+          ),
+          WatchoutOverrideSummary(
+            id: 'ov_class',
+            title: '周三/周五晚兼职课 20:30-22:30 纯恢复',
+            startDate: '2026-12-20',
+            endDate: '2027-01-31',
+          ),
+        ],
+      ),
+    );
+    await pumpWatchoutPage(tester, controller: fake);
+
+    expect(
+      find.byKey(const ValueKey('watchout_rehab_schedule_card')),
+      findsOneWidget,
+    );
+    expect(find.text('已上 1/16 节'), findsOneWidget);
+    expect(find.text('健身房康复私教 · 剩余 15 节'), findsOneWidget);
+    expect(find.text('下次建议：康复矫正'), findsOneWidget);
+    expect(find.text('上次重点（2026-12-21）：骨盆中立位与呼吸激活'), findsOneWidget);
+    expect(find.text('课后作业：死虫式 2x8 次'), findsOneWidget);
+    expect(find.text('实习上班+通勤 10:00-21:00 无地面训练'), findsOneWidget);
+    expect(find.text('至 2027-02-20'), findsOneWidget);
+    expect(find.text('周三/周五晚兼职课 20:30-22:30 纯恢复'), findsOneWidget);
+    expect(find.text('至 2027-01-31'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
