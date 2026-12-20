@@ -11,6 +11,8 @@ import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:go_router/go_router.dart';
 import 'package:memex/routing/routes.dart';
 import 'package:memex/ui/settings/widgets/task_model_assignment_page.dart';
+import 'package:memex/ui/settings/widgets/personal_center_detail_pages.dart';
+import 'package:memex/ui/settings/widgets/watchout_settings_page.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:memex/agent/built_in_tools/asset_analysis_tool.dart';
@@ -70,6 +72,7 @@ import 'package:memex/ui/character/widgets/addenda/message_addendum_renderer.dar
 import 'package:memex/ui/character/widgets/voice_input_button.dart';
 import 'package:memex/ui/character/widgets/chat_task_capsule.dart';
 import 'package:memex/ui/character/widgets/chat_message_source_label.dart';
+import 'package:memex/ui/character/widgets/chat_voice_quick_sheet.dart';
 import 'package:memex/ui/companion/widgets/companion_media_tray.dart';
 import 'package:memex/ui/core/themes/chat_view_mode_controller.dart';
 import 'package:memex/ui/core/themes/here_iam_theme_tokens.dart';
@@ -87,6 +90,7 @@ import 'package:memex/utils/user_storage.dart';
 import 'package:memex/domain/models/agent_definitions.dart';
 import 'package:memex/domain/models/voice_turn_identity.dart';
 import 'package:memex/data/services/notification_service.dart';
+import 'package:memex/data/services/watchout/watchout_companion_service.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
@@ -5758,9 +5762,95 @@ only after you have written the goodbye you want the user to hear.''',
     );
   }
 
+  String _ttsShortLabel(String provider) {
+    return switch (provider) {
+      'elevenlabs' => 'ElevenLabs',
+      'minimax' => 'MiniMax',
+      'home_turbo' => '家里电脑',
+      _ => provider,
+    };
+  }
+
+  Future<void> _openVoiceQuickSheet() async {
+    await showChatVoiceQuickSheet(
+      context: context,
+      autoReadEnabled: _autoReadEnabled,
+      activeTtsProvider: _activeTtsProvider,
+      onSelectTtsProvider: _toggleAutoRead,
+      onOpenVoiceSettings: () {
+        if (!mounted) return;
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const SpringRainUiScope(
+              child: VoicePlaybackSettingsPage(),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildHeaderActionsOverlay() {
     final top = MediaQuery.paddingOf(context).top + 58;
     final actions = <Widget>[
+      _HeaderActionButton(
+        icon: Icons.notifications_active_outlined,
+        label: _chatUiText(zh: '随身林埃', en: 'Watch-out'),
+        onTap: () {
+          setState(() => _isHeaderActionsOpen = false);
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => SpringRainUiScope(
+                child: WatchoutSettingsPage(
+                  controller: WatchoutCompanionService.instance,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+      _HeaderActionButton(
+        icon: _autoReadEnabled
+            ? Icons.volume_up_rounded
+            : Icons.volume_off_outlined,
+        label: _autoReadEnabled
+            ? _chatUiText(
+                zh: '声音与朗读（${_ttsShortLabel(_activeTtsProvider)}）',
+                en: 'Voice (${_ttsShortLabel(_activeTtsProvider)})',
+              )
+            : _chatUiText(zh: '声音与朗读', en: 'Voice & TTS'),
+        active: _autoReadEnabled,
+        onTap: () {
+          setState(() => _isHeaderActionsOpen = false);
+          unawaited(_openVoiceQuickSheet());
+        },
+      ),
+      if (widget.onOpenSpaces != null)
+        _HeaderActionButton(
+          icon: Icons.grid_view_rounded,
+          label: _chatUiText(zh: '生活空间', en: 'Life space'),
+          onTap: () {
+            setState(() => _isHeaderActionsOpen = false);
+            widget.onOpenSpaces?.call();
+          },
+        ),
+      _HeaderActionButton(
+        icon: Icons.swap_horiz_rounded,
+        label: _chatUiText(zh: '切换模型', en: 'Switch model'),
+        onTap: () {
+          setState(() => _isHeaderActionsOpen = false);
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const TaskModelAssignmentPage(
+                initialMode: ModelAssignmentMode.agents,
+              ),
+            ),
+          );
+        },
+      ),
       Builder(
         builder: (context) {
           final isBubbleMode =
@@ -5786,68 +5876,6 @@ only after you have written the goodbye you want the user to hear.''',
         onTap: () {
           setState(() => _isHeaderActionsOpen = false);
           unawaited(_openChatSearch());
-        },
-      ),
-      _HeaderActionButton(
-        icon: Icons.swap_horiz_rounded,
-        label: _chatUiText(zh: '切换模型', en: 'Switch model'),
-        onTap: () {
-          setState(() => _isHeaderActionsOpen = false);
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => const TaskModelAssignmentPage(
-                initialMode: ModelAssignmentMode.agents,
-              ),
-            ),
-          );
-        },
-      ),
-      _HeaderActionButton(
-        icon: _autoReadEnabled && _activeTtsProvider == 'elevenlabs'
-            ? Icons.record_voice_over_rounded
-            : Icons.record_voice_over_outlined,
-        label: _autoReadEnabled && _activeTtsProvider == 'elevenlabs'
-            ? _chatUiText(zh: '关闭 ElevenLabs 朗读', en: 'Stop ElevenLabs')
-            : _chatUiText(zh: 'ElevenLabs 朗读', en: 'ElevenLabs read'),
-        active: _autoReadEnabled && _activeTtsProvider == 'elevenlabs',
-        onTap: () => unawaited(_toggleAutoRead('elevenlabs')),
-      ),
-      _HeaderActionButton(
-        icon: _autoReadEnabled && _activeTtsProvider == 'minimax'
-            ? Icons.graphic_eq_rounded
-            : Icons.graphic_eq_outlined,
-        label: _autoReadEnabled && _activeTtsProvider == 'minimax'
-            ? _chatUiText(zh: '关闭 MiniMax 朗读', en: 'Stop MiniMax')
-            : _chatUiText(zh: 'MiniMax 朗读', en: 'MiniMax read'),
-        active: _autoReadEnabled && _activeTtsProvider == 'minimax',
-        onTap: () => unawaited(_toggleAutoRead('minimax')),
-      ),
-      _HeaderActionButton(
-        icon: _autoReadEnabled && _activeTtsProvider == 'home_turbo'
-            ? Icons.computer_rounded
-            : Icons.computer_outlined,
-        label: _autoReadEnabled && _activeTtsProvider == 'home_turbo'
-            ? _chatUiText(zh: '关闭家里电脑朗读', en: 'Stop home voice')
-            : _chatUiText(zh: '家里电脑朗读（英文）', en: 'Home voice (EN)'),
-        active: _autoReadEnabled && _activeTtsProvider == 'home_turbo',
-        onTap: () => unawaited(_toggleAutoRead('home_turbo')),
-      ),
-      if (widget.onOpenSpaces != null)
-        _HeaderActionButton(
-          icon: Icons.grid_view_rounded,
-          label: _chatUiText(zh: '生活空间', en: 'Life space'),
-          onTap: () {
-            setState(() => _isHeaderActionsOpen = false);
-            widget.onOpenSpaces?.call();
-          },
-        ),
-      _HeaderActionButton(
-        icon: Icons.interests_outlined,
-        label: _chatUiText(zh: '兴趣', en: 'Interests'),
-        onTap: () {
-          setState(() => _isHeaderActionsOpen = false);
-          context.push(AppRoutes.interests);
         },
       ),
       _HeaderActionButton(

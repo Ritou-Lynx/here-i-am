@@ -21,6 +21,22 @@ const WATCHOUT_LIMITS = Object.freeze({
   workoutBytes: 128 * 1024,
   planBytes: 128 * 1024,
   planChars: 16000,
+  planHistoryBytes: 256 * 1024,
+  planHistory: 10,
+  outlineHistoryBytes: 512 * 1024,
+  outlineHistory: 15,
+  overridesBytes: 256 * 1024,
+  overridesHistory: 20,
+  overrides: 50,
+  overrideInjectItems: 10,
+  overrideSuppressIds: 20,
+  ptBytes: 512 * 1024,
+  ptHistory: 20,
+  ptSessions: 300,
+  weightBytes: 512 * 1024,
+  weightHistory: 20,
+  weightEntries: 2000,
+  leadMinutes: 5,
   outlineItems: 200,
   subItems: 50,
   stages: 50,
@@ -51,6 +67,29 @@ export const WATCHOUT_ITEM_ACTIONS = Object.freeze([
 ]);
 export const WATCHOUT_LESSON_ACTIONS = Object.freeze(['list', 'add', 'update', 'delete', 'undo_last', 'set_call_brief', 'clear_call_brief']);
 export const WATCHOUT_LESSON_CATEGORIES = Object.freeze(['reminder', 'food_blacklist', 'food_whitelist', 'experience']);
+export const WATCHOUT_WEIGHT_ACTIONS = Object.freeze(['log', 'update_latest', 'void_latest', 'delete', 'undo_last', 'list']);
+export const WATCHOUT_WEIGHT_TIMINGS = Object.freeze(['morning', 'evening', 'other']);
+export const WATCHOUT_PLAN_ACTIONS = Object.freeze([
+  'get', 'update_plan', 'undo_plan',
+  'upsert_outline_item', 'remove_outline_item', 'update_anchors', 'undo_outline',
+  'add_override', 'update_override', 'remove_override', 'list_overrides', 'swap_today', 'undo_override',
+  'pt_configure', 'pt_log', 'pt_update_latest', 'pt_delete', 'pt_list', 'pt_undo',
+]);
+export const WATCHOUT_PLAN_MODES = Object.freeze(['replace_section', 'append', 'replace_all']);
+export const WATCHOUT_PT_TYPES = Object.freeze(['rehab_correction', 'core_training', 'assessment', 'other']);
+const WATCHOUT_PT_TYPE_LABELS = Object.freeze({
+  rehab_correction: '康复矫正',
+  core_training: '核心训练',
+  assessment: '评估复测',
+  other: '其他训练',
+});
+const WATCHOUT_DEFAULT_LEAD_MINUTES = Object.freeze([60, 30, 10]);
+const WATCHOUT_DEFAULT_PT_CONFIG = Object.freeze({
+  package_name: '健身房康复私教',
+  total_sessions: 16,
+  total_cost_cny: 6750,
+  cycle_note: '2次康复矫正 + 1次核心训练',
+});
 export const WATCHOUT_APP_PACKAGE_ALIASES = Object.freeze({
   '淘宝': Object.freeze(['com.taobao.taobao', 'com.tmall.wireless']),
   '天猫': Object.freeze(['com.taobao.taobao', 'com.tmall.wireless']),
@@ -88,6 +127,9 @@ export const WATCHOUT_STAGE_DIRECTIONS = Object.freeze(['advance', 'regress']);
 const WATCHOUT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const WATCHOUT_ANCHOR_RE = /^[A-Z][A-Z0-9_]{0,15}$/;
 const WATCHOUT_LESSON_ID_RE = /^ls_[A-Za-z0-9_-]{4,40}$/;
+const WATCHOUT_WEIGHT_ID_RE = /^wt_[A-Za-z0-9_-]{4,40}$/;
+const WATCHOUT_OVERRIDE_ID_RE = /^ov_[A-Za-z0-9_-]{4,40}$/;
+const WATCHOUT_PT_ID_RE = /^pt_[A-Za-z0-9_-]{4,40}$/;
 const WATCHOUT_PKG_RE = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const WATCHOUT_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const WATCHOUT_REL_TIME_RE = /^([A-Z][A-Z0-9_]{0,15})(?:\s*([+-])\s*(0|(?:\d+h(?:\d+m)?)|(?:\d+m)))?$/;
@@ -230,12 +272,160 @@ export const WATCHOUT_TOOLS = Object.freeze([
         enabled: {type: 'boolean', description: '是否启用，默认 true。'},
         time: {type: 'string', maxLength: 32, description: '可选轻量定时触发时间（如 "09:20" 或相对起床锚点 "W+20m"）；update 传空字符串可清除。'},
         days: {type: 'array', maxItems: 14, items: {type: 'string', maxLength: 16}, description: '可选生效星期列表（如 ["weekday"] 或 ["mon","wed","fri"]，不传且设了 time 时默认每天生效；update 传空数组 [] 可清除）。'},
+        linked_event: {type: 'string', maxLength: 60, description: '可选关联的日程关键词（如“游泳”、“私教”）；仅当今日有效大纲或临时事项中存在未完成/未跳过的匹配日程时才触发前置提醒；update 传空字符串可清除。'},
+        lead_minutes: {type: 'array', maxItems: 5, items: {type: 'integer', minimum: 1, maximum: 720}, description: '配合 linked_event 使用的前置提醒分钟数列表（如 [60, 30, 10] 表示日程开始前 60/30/10 分钟提醒装包与核对物品）；update 传空数组 [] 可清除。'},
         include_disabled: {type: 'boolean', description: 'list 时是否包含已禁用教训，默认 true。'},
         target_frontend: {type: 'string', enum: [...WATCHOUT_TARGET_FRONTENDS], description: 'set_call_brief 目标前端（默认 any）。'},
         purpose: {type: 'string', maxLength: 400, description: 'set_call_brief 通话目的（1..400 字）。'},
         checklist_ids: {type: 'array', maxItems: 20, items: {type: 'string', maxLength: 64}, description: 'set_call_brief 关联事项 id 列表。'},
         opening_hint: {type: 'string', maxLength: 240, description: 'set_call_brief 可选开场白提示。'},
         ttl_minutes: {type: 'integer', minimum: 1, maximum: 30, description: 'set_call_brief 有效分钟数（1..30，默认 5）。'},
+      },
+      additionalProperties: false,
+    },
+    annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
+  },
+  {
+    name: 'watchout_plan',
+    requiredScope: 'i.write',
+    description: '管理三层可编辑计划与课程账本：1) 康复基线 plan.md（get/update_plan/undo_plan，支持按标题 replace_section、append 或 replace_all）；2) 每日大纲 outline.json（upsert_outline_item/remove_outline_item/update_anchors/undo_outline）；3) 短期自动过期排程覆写与今日临时调整（add_override/update_override/remove_override/list_overrides/swap_today/undo_override，end_date 过期后自动失效，swap_today 可一键跳过今日某项并注入今日临时日程）；4) 康复私教课账本（pt_configure/pt_log/pt_update_latest/pt_delete/pt_list/pt_undo，pt_log 返回可直接追加飞书日记的 diary_markdown）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {type: 'string', enum: [...WATCHOUT_PLAN_ACTIONS], description: '操作类型。'},
+        date: {type: 'string', description: '目标日期 YYYY-MM-DD（04:00 日界），默认今天。'},
+        id: {type: 'string', maxLength: 64, description: '大纲项 id、覆写 id（ov_ 开头）或私教记录 id（pt_ 开头）。'},
+        title: {type: 'string', maxLength: 160, description: '覆写标题（add_override 必填，swap_today 可选）。'},
+        plan_mode: {type: 'string', enum: [...WATCHOUT_PLAN_MODES], description: 'update_plan 模式：replace_section / append / replace_all。'},
+        section_heading: {type: 'string', maxLength: 160, description: 'update_plan 按标题局部替换时的 Markdown 标题关键词。'},
+        content: {type: 'string', maxLength: 16000, description: 'update_plan 写入的 Markdown 内容（1..16000 字）。'},
+        outline_item: {
+          type: 'object',
+          description: 'upsert_outline_item 大纲节点对象。',
+          properties: {
+            id: {type: 'string', maxLength: 64},
+            kind: {type: 'string', maxLength: 32},
+            title: {type: 'string', maxLength: 160},
+            tier: {type: 'string', enum: [...WATCHOUT_TIERS]},
+            max_level: {type: 'string', maxLength: 16},
+            time: {type: 'string', maxLength: 32},
+            window_end: {type: 'string', maxLength: 32},
+            days: {type: 'array', maxItems: 14, items: {type: 'string', maxLength: 16}},
+            category: {type: 'string', maxLength: 32},
+            sub_items: {type: 'array', maxItems: 50, items: {type: 'string', maxLength: 240}},
+            notes: {type: 'string', maxLength: 1000},
+            enabled: {type: 'boolean'},
+            progression_key: {type: 'string', maxLength: 64},
+            absence_check: {type: 'string', maxLength: 64},
+          },
+          required: ['id', 'title'],
+          additionalProperties: false,
+        },
+        wake_weekday: {type: 'string', maxLength: 5, description: 'update_anchors 工作日起床默认时间 HH:MM。'},
+        wake_weekend: {type: 'string', maxLength: 5, description: 'update_anchors 周末起床默认时间 HH:MM。'},
+        noon_weekday: {type: 'string', maxLength: 5, description: 'update_anchors 工作日午间锚点 HH:MM。'},
+        bed_fixed: {type: 'string', maxLength: 5, description: 'update_anchors 固定睡前锚点 HH:MM。'},
+        start_date: {type: 'string', description: '覆写起始日期 YYYY-MM-DD（含），默认今天。'},
+        end_date: {type: 'string', description: '覆写结束日期 YYYY-MM-DD（含），过期后自动失效。'},
+        days: {type: 'array', maxItems: 14, items: {type: 'string', maxLength: 16}, description: '覆写生效星期过滤（如 ["wed","fri"] 或 ["weekday"]）；update 传 [] 可清除。'},
+        blocked_window: {
+          type: 'object',
+          description: '被占用时间窗（如在岗通勤 08:00-18:00），期间训练/运动类大纲项平移到 shift_to 或当日隐藏。',
+          properties: {
+            start: {type: 'string', maxLength: 5},
+            end: {type: 'string', maxLength: 5},
+            shift_to: {type: 'string', maxLength: 5},
+          },
+          required: ['start', 'end'],
+          additionalProperties: false,
+        },
+        suppress_item_ids: {type: 'array', maxItems: 20, items: {type: 'string', maxLength: 64}, description: '匹配日隐藏的大纲项 id 列表；update 传 [] 可清除。'},
+        inject_items: {
+          type: 'array',
+          maxItems: 10,
+          description: '匹配日临时注入大纲的日程列表；update 传 [] 可清除。',
+          items: {
+            type: 'object',
+            properties: {
+              id: {type: 'string', maxLength: 64},
+              title: {type: 'string', maxLength: 160},
+              time: {type: 'string', maxLength: 32},
+              window_end: {type: 'string', maxLength: 32},
+              tier: {type: 'string', enum: [...WATCHOUT_TIERS]},
+              category: {type: 'string', maxLength: 32},
+              sub_items: {type: 'array', maxItems: 50, items: {type: 'string', maxLength: 240}},
+              notes: {type: 'string', maxLength: 400},
+            },
+            required: ['title'],
+            additionalProperties: false,
+          },
+        },
+        enabled: {type: 'boolean', description: '覆写是否启用，默认 true。'},
+        include_expired: {type: 'boolean', description: 'get/list_overrides 是否包含已过期覆写，默认 true。'},
+        skip_item_ids: {type: 'array', maxItems: 20, items: {type: 'string', maxLength: 64}, description: 'swap_today 今日跳过的大纲项 id 列表。'},
+        skip_query: {type: 'string', maxLength: 160, description: 'swap_today 按标题子串跳过今日匹配大纲项（如“游泳”）。'},
+        add_item: {
+          type: 'object',
+          description: 'swap_today 今日临时注入的日程项（自动生成仅当日有效的覆写）。',
+          properties: {
+            id: {type: 'string', maxLength: 64},
+            title: {type: 'string', maxLength: 160},
+            time: {type: 'string', maxLength: 32},
+            window_end: {type: 'string', maxLength: 32},
+            tier: {type: 'string', enum: [...WATCHOUT_TIERS]},
+            category: {type: 'string', maxLength: 32},
+            sub_items: {type: 'array', maxItems: 50, items: {type: 'string', maxLength: 240}},
+            notes: {type: 'string', maxLength: 400},
+          },
+          required: ['title'],
+          additionalProperties: false,
+        },
+        package_name: {type: 'string', maxLength: 80, description: 'pt_configure 课程包名称。'},
+        total_sessions: {type: 'integer', minimum: 1, maximum: 200, description: 'pt_configure 总课次（默认 16）。'},
+        total_cost_cny: {type: 'number', minimum: 0, maximum: 1000000, description: 'pt_configure 课程总费用（元，默认 6750）。'},
+        cycle_note: {type: 'string', maxLength: 160, description: 'pt_configure 课程节奏说明（默认“2次康复矫正 + 1次核心训练”）。'},
+        session_number: {type: 'integer', minimum: 1, maximum: 200, description: 'pt_log 课程序号（不传自动递增）。'},
+        session_type: {type: 'string', enum: [...WATCHOUT_PT_TYPES], description: 'pt_log 课程类型：rehab_correction / core_training / assessment / other。'},
+        coach_focus: {type: 'string', maxLength: 300, description: 'pt_log 教练本次调整重点/动作主题。'},
+        movements: {type: 'string', maxLength: 600, description: 'pt_log 具体训练动作与组数/发力细节。'},
+        feeling: {type: 'string', maxLength: 600, description: 'pt_log 训练过程与课后身体感受。'},
+        pain_score: {type: 'number', minimum: 0, maximum: 10, description: 'pt_log 痛感评分（0..10）。'},
+        homework: {type: 'string', maxLength: 400, description: 'pt_log 教练交代的课后注意事项或家庭作业。'},
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
+  },
+  {
+    name: 'weight_trend',
+    requiredScope: 'i.read',
+    description: '读取每日体重台账与趋势序列（04:00 分天）：包含今日记录、最新/前一次对比差值、7 日与 30 日均值、周期极值，以及按日升序去重的 daily_series（供图表直接渲染）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: {type: 'integer', minimum: 1, maximum: 365, description: '查询天数窗口（1..365），默认 30。'},
+        date: {type: 'string', description: '截止日期 YYYY-MM-DD（04:00 分天），默认今天。'},
+      },
+      additionalProperties: false,
+    },
+    annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
+  },
+  {
+    name: 'weight_log',
+    requiredScope: 'i.write',
+    description: '记录与维护每日体重台账（04:00 分天）：支持 log（记录）、update_latest（修改最新一条或指定日期最新一条）、void_latest（撤销最新一条或指定日期最新一条）、delete（按 id 删除）、undo_last（撤回上一步体重变更）、list（查看指定天数序列与趋势）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {type: 'string', enum: [...WATCHOUT_WEIGHT_ACTIONS], description: '操作类型，默认 log。'},
+        weight_kg: {type: 'number', minimum: 20, maximum: 300, description: '体重（kg，20..300，保留 2 位小数）；log 时必填。'},
+        date: {type: 'string', description: '日记日 YYYY-MM-DD（04:00 分天），默认今天。'},
+        timing: {type: 'string', enum: [...WATCHOUT_WEIGHT_TIMINGS], description: '称重时段：morning（默认）/ evening / other。'},
+        body_fat_pct: {type: 'number', minimum: 3, maximum: 70, description: '可选体脂率（%，3..70，保留 1 位小数）。'},
+        note: {type: 'string', maxLength: 160, description: '可选备注（≤160 字）；update_latest 传空字符串可清除。'},
+        id: {type: 'string', maxLength: 44, description: '体重记录 id（wt_ 开头），delete 时必填。'},
+        days: {type: 'integer', minimum: 1, maximum: 365, description: 'list 时查询天数（1..365），默认 30。'},
       },
       additionalProperties: false,
     },
@@ -277,6 +467,8 @@ const woWeekdayOf = dateStr => WATCHOUT_WEEKDAYS[new Date(dateStr + 'T00:00:00Z'
 const woIsWeekend = weekday => weekday === 'sat' || weekday === 'sun';
 const woAddDays = (dateStr, deltaDays) => new Date(Date.parse(dateStr + 'T00:00:00Z') + deltaDays * 86400000).toISOString().slice(0, 10);
 const woRoundMetric = num => Math.round(num * 10000) / 10000;
+const woRound2 = num => Math.round(num * 100) / 100;
+const woRound1 = num => Math.round(num * 10) / 10;
 function woLogicalMinutes(hhmm) {
   const [h, m] = hhmm.split(':').map(Number);
   const raw = h * 60 + m;
@@ -480,6 +672,15 @@ function woRemoveFile(root, parts) {
   if (!file) return false;
   try { woFs.unlinkSync(file); return true; }
   catch { woFail('watchout_write_failed'); }
+}
+function woSaveBoundedJson(root, parts, doc, maxBytes) {
+  let text = JSON.stringify(doc, null, 2) + '\n';
+  while (Array.isArray(doc.history) && doc.history.length > 0 && Buffer.byteLength(text) > maxBytes) {
+    doc.history.shift();
+    text = JSON.stringify(doc, null, 2) + '\n';
+  }
+  if (Buffer.byteLength(text) > maxBytes) woFail('watchout_file_too_large');
+  woWriteAtomic(root, parts, text);
 }
 const woClone = value => JSON.parse(JSON.stringify(value));
 
@@ -691,25 +892,7 @@ function woResolveTier(entry) {
   return 'B';
 }
 
-function woLoadOutline(root) {
-  const text = woReadText(root, ['outline.json'], WATCHOUT_LIMITS.outlineBytes);
-  if (text === null) {
-    return {
-      loaded: false,
-      schema: null,
-      updated_at: null,
-      main_line: null,
-      caps: null,
-      anchors: {},
-      items: [],
-      rules: [],
-      progressions: {},
-      metric_rules: {},
-      red_flags: [],
-    };
-  }
-  let raw;
-  try { raw = JSON.parse(text); } catch { woFail('watchout_file_invalid'); }
+function woNormalizeOutline(raw) {
   if (!woObject(raw)) woFail('watchout_file_invalid');
   const isLegacyFormat = raw.format === 'watchout-outline-v1';
   const isDailySchema = typeof raw.schema === 'string' && WATCHOUT_OUTLINE_SCHEMAS.includes(raw.schema);
@@ -873,6 +1056,250 @@ function woLoadOutline(root) {
     }
   }
   return outline;
+}
+
+function woLoadOutline(root) {
+  const text = woReadText(root, ['outline.json'], WATCHOUT_LIMITS.outlineBytes);
+  if (text === null) {
+    return {
+      loaded: false,
+      schema: null,
+      updated_at: null,
+      main_line: null,
+      caps: null,
+      anchors: {},
+      items: [],
+      rules: [],
+      progressions: {},
+      metric_rules: {},
+      red_flags: [],
+    };
+  }
+  let raw;
+  try { raw = JSON.parse(text); } catch { woFail('watchout_file_invalid'); }
+  return woNormalizeOutline(raw);
+}
+
+function woLoadRawOutlineForEdit(root, nowIso) {
+  const text = woReadText(root, ['outline.json'], WATCHOUT_LIMITS.outlineBytes);
+  if (text === null) {
+    return {
+      existed: false,
+      previousRaw: null,
+      raw: {
+        schema: 'watchout.daily_outline.v1',
+        updated_at: nowIso,
+        anchors: {
+          W: {fallback: {weekday: '08:00', weekend: '09:30'}},
+          N: {weekday: '12:00', weekend: 'W+4h'},
+          B: {fixed: '23:30'},
+        },
+        nodes: [],
+      },
+    };
+  }
+  let raw;
+  try { raw = JSON.parse(text); } catch { woFail('watchout_file_invalid'); }
+  if (!woObject(raw)) woFail('watchout_file_invalid');
+  const isLegacyFormat = raw.format === 'watchout-outline-v1';
+  const isDailySchema = typeof raw.schema === 'string' && WATCHOUT_OUTLINE_SCHEMAS.includes(raw.schema);
+  if (!isLegacyFormat && !isDailySchema) woFail('watchout_file_invalid');
+  return {existed: true, previousRaw: woClone(raw), raw};
+}
+
+function woLoadOutlineHistory(root) {
+  const raw = woReadJson(root, ['outline_history.json'], WATCHOUT_LIMITS.outlineHistoryBytes, 'watchout-outline-history-v1');
+  if (!raw) return {format: 'watchout-outline-history-v1', updated_at: null, history: []};
+  const history = Array.isArray(raw.history)
+    ? raw.history.filter(h => woObject(h) && (h.outline === null || woObject(h.outline))).slice(-WATCHOUT_LIMITS.outlineHistory)
+    : [];
+  return {format: 'watchout-outline-history-v1', updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null, history};
+}
+
+function woSaveOutlineHistory(root, doc) {
+  woSaveBoundedJson(root, ['outline_history.json'], {
+    format: 'watchout-outline-history-v1',
+    updated_at: doc.updated_at,
+    history: doc.history.slice(-WATCHOUT_LIMITS.outlineHistory),
+  }, WATCHOUT_LIMITS.outlineHistoryBytes);
+}
+
+function woPushOutlineHistory(root, previousRaw, summary, nowIso) {
+  const doc = woLoadOutlineHistory(root);
+  doc.history.push({outline: previousRaw === null ? null : woClone(previousRaw), summary, at: nowIso});
+  if (doc.history.length > WATCHOUT_LIMITS.outlineHistory) {
+    doc.history.splice(0, doc.history.length - WATCHOUT_LIMITS.outlineHistory);
+  }
+  doc.updated_at = nowIso;
+  woSaveOutlineHistory(root, doc);
+}
+
+// ---------- expiring schedule overrides ----------
+function woFilterActiveOverrides(items, date) {
+  const weekday = woWeekdayOf(date);
+  return (Array.isArray(items) ? items : []).filter(ov => ov.enabled
+    && date >= ov.start_date
+    && date <= ov.end_date
+    && woMatchesWeekday(ov.days, weekday));
+}
+
+function woProjectOverride(ov) {
+  return {
+    id: ov.id,
+    title: ov.title,
+    start_date: ov.start_date,
+    end_date: ov.end_date,
+    days: ov.days ? [...ov.days] : null,
+    blocked_window: ov.blocked_window ? {...ov.blocked_window} : null,
+    suppress_item_ids: [...(ov.suppress_item_ids ?? [])],
+    inject_items: (ov.inject_items ?? []).map(item => ({
+      ...item,
+      sub_items: [...(item.sub_items ?? [])],
+    })),
+    enabled: ov.enabled,
+    created_at: ov.created_at ?? null,
+    updated_at: ov.updated_at ?? null,
+  };
+}
+
+function woNormalizeBlockedWindow(rawWin, errorCode = 'invalid_watchout_override') {
+  if (rawWin === undefined || rawWin === null) return null;
+  if (!woObject(rawWin)) woFail(errorCode);
+  const allowed = ['start', 'end', 'shift_to'];
+  if (Object.keys(rawWin).some(k => !allowed.includes(k))) woFail(errorCode);
+  if (!woValidTime(rawWin.start) || !woValidTime(rawWin.end)) woFail(errorCode);
+  if (woLogicalMinutes(rawWin.end) <= woLogicalMinutes(rawWin.start)) woFail(errorCode);
+  let shiftTo = null;
+  if (rawWin.shift_to !== undefined && rawWin.shift_to !== null && rawWin.shift_to !== '') {
+    if (!woValidTime(rawWin.shift_to)) woFail(errorCode);
+    shiftTo = rawWin.shift_to;
+  }
+  return {start: rawWin.start, end: rawWin.end, shift_to: shiftTo};
+}
+
+function woNormalizeSuppressIds(rawIds, errorCode = 'invalid_watchout_override') {
+  if (rawIds === undefined || rawIds === null) return [];
+  if (!Array.isArray(rawIds) || rawIds.length > WATCHOUT_LIMITS.overrideSuppressIds) woFail(errorCode);
+  const out = [];
+  for (const id of rawIds) {
+    if (typeof id !== 'string' || !WATCHOUT_ID_RE.test(id)) woFail(errorCode);
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+function woNormalizeInjectItem(rawItem, errorCode = 'invalid_watchout_override') {
+  if (!woObject(rawItem)) woFail(errorCode);
+  const allowed = ['id', 'title', 'time', 'window_end', 'tier', 'category', 'sub_items', 'notes'];
+  if (Object.keys(rawItem).some(k => !allowed.includes(k))) woFail(errorCode);
+  let id;
+  if (rawItem.id !== undefined && rawItem.id !== null && rawItem.id !== '') {
+    if (typeof rawItem.id !== 'string' || !WATCHOUT_ID_RE.test(rawItem.id)) woFail(errorCode);
+    id = rawItem.id;
+  } else {
+    id = 'oi_' + woCrypto.randomBytes(5).toString('hex');
+  }
+  const title = woCleanText(rawItem.title, 1, 160, errorCode);
+  let time = null;
+  if (rawItem.time !== undefined && rawItem.time !== null && rawItem.time !== '') {
+    const parsedTime = woParseTimeExpr(rawItem.time);
+    if (!parsedTime || (parsedTime.kind === 'relative' && !WATCHOUT_ANCHOR_RE.test(parsedTime.anchor))) woFail(errorCode);
+    time = parsedTime.expr;
+  }
+  let windowEnd = null;
+  if (rawItem.window_end !== undefined && rawItem.window_end !== null && rawItem.window_end !== '') {
+    const parsedEnd = woParseTimeExpr(rawItem.window_end);
+    if (!parsedEnd || (parsedEnd.kind === 'relative' && !WATCHOUT_ANCHOR_RE.test(parsedEnd.anchor))) woFail(errorCode);
+    windowEnd = parsedEnd.expr;
+  }
+  const tier = rawItem.tier !== undefined && rawItem.tier !== null && rawItem.tier !== '' ? rawItem.tier : 'B';
+  if (!WATCHOUT_TIERS.includes(tier)) woFail(errorCode);
+  let category = 'other';
+  if (rawItem.category !== undefined && rawItem.category !== null && rawItem.category !== '') {
+    if (typeof rawItem.category !== 'string' || !WATCHOUT_ID_RE.test(rawItem.category)) woFail(errorCode);
+    category = rawItem.category;
+  }
+  let subItems = [];
+  if (rawItem.sub_items !== undefined && rawItem.sub_items !== null) {
+    try { subItems = woParseSubItems(rawItem.sub_items); } catch { woFail(errorCode); }
+  }
+  const notes = rawItem.notes === undefined || rawItem.notes === null || rawItem.notes === ''
+    ? null
+    : woCleanText(rawItem.notes, 0, 400, errorCode) || null;
+  return {id, title, time, window_end: windowEnd, tier, category, sub_items: subItems, notes};
+}
+
+function woNormalizeInjectItems(rawList, errorCode = 'invalid_watchout_override') {
+  if (rawList === undefined || rawList === null) return [];
+  if (!Array.isArray(rawList) || rawList.length > WATCHOUT_LIMITS.overrideInjectItems) woFail(errorCode);
+  return rawList.map(item => woNormalizeInjectItem(item, errorCode));
+}
+
+function woLoadOverrides(root) {
+  const raw = woReadJson(root, ['overrides.json'], WATCHOUT_LIMITS.overridesBytes, 'watchout-overrides-v1');
+  if (!raw) return {format: 'watchout-overrides-v1', updated_at: null, items: [], history: []};
+  const items = Array.isArray(raw.items) ? raw.items.filter(ov => woObject(ov)
+    && typeof ov.id === 'string' && WATCHOUT_OVERRIDE_ID_RE.test(ov.id)
+    && typeof ov.title === 'string' && ov.title.trim()
+    && watchoutValidDate(ov.start_date) && watchoutValidDate(ov.end_date)
+    && ov.end_date >= ov.start_date).map(ov => {
+    let loadedDays = null;
+    if (Array.isArray(ov.days) && ov.days.length > 0 && ov.days.length <= 14) {
+      try { loadedDays = woNormalizeDays(ov.days); } catch { loadedDays = null; }
+    }
+    let blockedWindow = null;
+    if (woObject(ov.blocked_window)) {
+      try { blockedWindow = woNormalizeBlockedWindow(ov.blocked_window); } catch { blockedWindow = null; }
+    }
+    let suppressIds = [];
+    if (Array.isArray(ov.suppress_item_ids)) {
+      try { suppressIds = woNormalizeSuppressIds(ov.suppress_item_ids); } catch { suppressIds = []; }
+    }
+    const injectItems = [];
+    if (Array.isArray(ov.inject_items)) {
+      for (const inj of ov.inject_items.slice(0, WATCHOUT_LIMITS.overrideInjectItems)) {
+        try { injectItems.push(woNormalizeInjectItem(inj)); } catch { /* skip corrupt inject item */ }
+      }
+    }
+    return {
+      id: ov.id,
+      title: ov.title,
+      start_date: ov.start_date,
+      end_date: ov.end_date,
+      days: loadedDays,
+      blocked_window: blockedWindow,
+      suppress_item_ids: suppressIds,
+      inject_items: injectItems,
+      enabled: typeof ov.enabled === 'boolean' ? ov.enabled : true,
+      created_at: typeof ov.created_at === 'string' ? ov.created_at : null,
+      updated_at: typeof ov.updated_at === 'string' ? ov.updated_at : null,
+    };
+  }) : [];
+  const history = Array.isArray(raw.history)
+    ? raw.history.filter(h => woObject(h) && Array.isArray(h.items)).slice(-WATCHOUT_LIMITS.overridesHistory)
+    : [];
+  return {
+    format: 'watchout-overrides-v1',
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    items,
+    history,
+  };
+}
+
+function woSaveOverrides(root, doc) {
+  woSaveBoundedJson(root, ['overrides.json'], {
+    format: 'watchout-overrides-v1',
+    updated_at: doc.updated_at,
+    items: doc.items,
+    history: doc.history.slice(-WATCHOUT_LIMITS.overridesHistory),
+  }, WATCHOUT_LIMITS.overridesBytes);
+}
+
+function woPushOverridesHistory(doc, summary, nowIso) {
+  doc.history.push({items: woClone(doc.items), summary, at: nowIso});
+  if (doc.history.length > WATCHOUT_LIMITS.overridesHistory) {
+    doc.history.splice(0, doc.history.length - WATCHOUT_LIMITS.overridesHistory);
+  }
 }
 
 function woLoadState(root) {
@@ -1102,44 +1529,127 @@ function woOutlineDueState(resolvedTime, resolvedWindowEnd, statusEntry, {date, 
   return {status: 'pending', due_state: 'upcoming', snooze_until: null};
 }
 
-function woProjectOutline(outline, day, {date, today, nowMs, anchors = null, state = null}) {
+function woProjectOutline(outline, day, {date, today, nowMs, anchors = null, state = null, overrides = null}) {
   const weekday = woWeekdayOf(date);
   const resolvedAnchors = anchors ?? woResolveAnchors(outline, day, date);
-  return outline.items
-    .filter(item => item.enabled && woMatchesWeekday(item.days, weekday))
-    .map(item => {
-      const resolvedTime = woEvalTimeExpr(item.time_spec, resolvedAnchors);
-      const resolvedWindowEnd = woEvalTimeExpr(item.window_end_spec, resolvedAnchors);
-      const st = day.outline_status[item.id] ?? null;
-      const calc = woOutlineDueState(resolvedTime, resolvedWindowEnd, st, {date, today, nowMs});
-      const progKey = item.progression_key ?? null;
-      const progSpec = progKey && outline.progressions && Object.hasOwn(outline.progressions, progKey)
-        ? outline.progressions[progKey]
+  const activeOverrides = woFilterActiveOverrides(overrides, date);
+  const suppressedIds = new Set();
+  const blockedRules = [];
+  for (const ov of activeOverrides) {
+    for (const id of ov.suppress_item_ids ?? []) suppressedIds.add(id);
+    if (ov.blocked_window) {
+      blockedRules.push({
+        override_id: ov.id,
+        start_min: woLogicalMinutes(ov.blocked_window.start),
+        end_min: woLogicalMinutes(ov.blocked_window.end),
+        shift_to: ov.blocked_window.shift_to ?? null,
+      });
+    }
+  }
+  const projected = [];
+  for (const item of outline.items) {
+    if (!item.enabled || !woMatchesWeekday(item.days, weekday)) continue;
+    if (suppressedIds.has(item.id)) continue;
+    let resolvedTime = woEvalTimeExpr(item.time_spec, resolvedAnchors);
+    let resolvedWindowEnd = woEvalTimeExpr(item.window_end_spec, resolvedAnchors);
+    let shiftedFrom = null;
+    let overrideId = null;
+    let blockedOut = false;
+    const isTraining = item.category === 'training' || item.category === 'exercise';
+    if (isTraining && resolvedTime !== null && blockedRules.length > 0) {
+      for (const rule of blockedRules) {
+        const itemStart = woLogicalMinutes(resolvedTime);
+        const itemEnd = resolvedWindowEnd !== null ? woLogicalMinutes(resolvedWindowEnd) : itemStart + 1;
+        const effectiveEnd = itemEnd < itemStart ? itemEnd + 1440 : itemEnd;
+        if (itemStart < rule.end_min && effectiveEnd > rule.start_min) {
+          if (rule.shift_to) {
+            const dur = resolvedWindowEnd !== null ? Math.max(0, effectiveEnd - itemStart) : 0;
+            shiftedFrom = shiftedFrom ?? resolvedTime;
+            overrideId = rule.override_id;
+            resolvedTime = rule.shift_to;
+            resolvedWindowEnd = dur > 0 ? woAddMinutesToTime(resolvedTime, dur) : null;
+          } else {
+            blockedOut = true;
+            break;
+          }
+        }
+      }
+    }
+    if (blockedOut) continue;
+    const st = day.outline_status[item.id] ?? null;
+    const calc = woOutlineDueState(resolvedTime, resolvedWindowEnd, st, {date, today, nowMs});
+    const progKey = item.progression_key ?? null;
+    const progSpec = progKey && outline.progressions && Object.hasOwn(outline.progressions, progKey)
+      ? outline.progressions[progKey]
+      : null;
+    projected.push({
+      id: item.id,
+      kind: item.kind ?? 'checklist',
+      title: item.title,
+      tier: item.tier,
+      max_level: item.max_level ?? null,
+      time: resolvedTime,
+      window_end: resolvedWindowEnd,
+      time_expr: item.time_spec?.expr ?? null,
+      window_end_expr: item.window_end_spec?.expr ?? null,
+      days: item.days ?? null,
+      category: item.category,
+      absence_check: item.absence_check,
+      notes: item.notes,
+      sub_items: item.sub_items ?? [],
+      progression_key: progKey,
+      progression: progSpec ? woProjectProgression(progKey, progSpec, state) : null,
+      status: calc.status,
+      due_state: calc.due_state,
+      snooze_until: calc.snooze_until,
+      note: st?.note ?? null,
+      updated_at: st?.updated_at ?? null,
+      ...(shiftedFrom !== null ? {shifted_from: shiftedFrom, override_id: overrideId} : {}),
+    });
+  }
+  const seenIds = new Set(projected.map(i => i.id));
+  for (const ov of activeOverrides) {
+    for (const inj of ov.inject_items ?? []) {
+      if (seenIds.has(inj.id)) continue;
+      seenIds.add(inj.id);
+      const timeParsed = inj.time ? woParseTimeExpr(inj.time) : null;
+      const endParsed = inj.window_end ? woParseTimeExpr(inj.window_end) : null;
+      const resolvedTime = timeParsed && (timeParsed.kind !== 'relative' || Object.hasOwn(resolvedAnchors, timeParsed.anchor))
+        ? woEvalTimeExpr(timeParsed, resolvedAnchors)
         : null;
-      return {
-        id: item.id,
-        kind: item.kind ?? 'checklist',
-        title: item.title,
-        tier: item.tier,
-        max_level: item.max_level ?? null,
+      const resolvedWindowEnd = endParsed && (endParsed.kind !== 'relative' || Object.hasOwn(resolvedAnchors, endParsed.anchor))
+        ? woEvalTimeExpr(endParsed, resolvedAnchors)
+        : null;
+      const st = day.outline_status[inj.id] ?? null;
+      const calc = woOutlineDueState(resolvedTime, resolvedWindowEnd, st, {date, today, nowMs});
+      projected.push({
+        id: inj.id,
+        kind: 'checklist',
+        title: inj.title,
+        tier: inj.tier ?? 'B',
+        max_level: null,
         time: resolvedTime,
         window_end: resolvedWindowEnd,
-        time_expr: item.time_spec?.expr ?? null,
-        window_end_expr: item.window_end_spec?.expr ?? null,
-        days: item.days ?? null,
-        category: item.category,
-        absence_check: item.absence_check,
-        notes: item.notes,
-        sub_items: item.sub_items ?? [],
-        progression_key: progKey,
-        progression: progSpec ? woProjectProgression(progKey, progSpec, state) : null,
+        time_expr: inj.time ?? null,
+        window_end_expr: inj.window_end ?? null,
+        days: null,
+        category: inj.category ?? 'other',
+        absence_check: null,
+        notes: inj.notes ?? null,
+        sub_items: inj.sub_items ? [...inj.sub_items] : [],
+        progression_key: null,
+        progression: null,
         status: calc.status,
         due_state: calc.due_state,
         snooze_until: calc.snooze_until,
         note: st?.note ?? null,
         updated_at: st?.updated_at ?? null,
-      };
-    });
+        injected: true,
+        override_id: ov.id,
+      });
+    }
+  }
+  return projected;
 }
 
 function woProjectRules(outline, date) {
@@ -1272,6 +1782,18 @@ function woLoadLessons(root) {
     if (Array.isArray(ls.days) && ls.days.length > 0 && ls.days.length <= 14) {
       try { loadedDays = woNormalizeDays(ls.days); } catch { loadedDays = null; }
     }
+    let loadedLinkedEvent = null;
+    if (typeof ls.linked_event === 'string' && !ls.linked_event.includes('\0')) {
+      const trimmed = ls.linked_event.replace(/\s+/g, ' ').trim();
+      if (trimmed && [...trimmed].length <= 60) loadedLinkedEvent = trimmed;
+    }
+    let loadedLeadMinutes = null;
+    if (Array.isArray(ls.lead_minutes) && ls.lead_minutes.length > 0 && ls.lead_minutes.length <= WATCHOUT_LIMITS.leadMinutes) {
+      const valid = ls.lead_minutes.filter(m => Number.isSafeInteger(m) && m >= 1 && m <= 720);
+      if (valid.length === ls.lead_minutes.length) {
+        loadedLeadMinutes = [...new Set(valid)].sort((a, b) => b - a);
+      }
+    }
     return {
       id: ls.id,
       trigger: ls.trigger,
@@ -1282,6 +1804,8 @@ function woLoadLessons(root) {
       enabled: typeof ls.enabled === 'boolean' ? ls.enabled : true,
       time: loadedTime,
       days: loadedDays,
+      linked_event: loadedLinkedEvent,
+      lead_minutes: loadedLeadMinutes,
       created_at: typeof ls.created_at === 'string' ? ls.created_at : null,
       updated_at: typeof ls.updated_at === 'string' ? ls.updated_at : null,
     };
@@ -1447,21 +1971,95 @@ function woResolveLessonTime(rawTime, anchors) {
   return base ? woAddMinutesToTime(base.time, parsed.offset_minutes) : null;
 }
 
-function woProjectActiveLessons(lessonsDoc, anchors, weekday) {
+function woParseLinkedEvent(rawValue) {
+  if (rawValue === undefined || rawValue === null || rawValue === '') return null;
+  return woCleanText(rawValue, 1, 60, 'invalid_watchout_linked_event');
+}
+
+function woParseLeadMinutes(rawValue) {
+  if (rawValue === undefined || rawValue === null) return null;
+  if (!Array.isArray(rawValue)) woFail('invalid_watchout_lead_minutes');
+  if (rawValue.length === 0) return null;
+  if (rawValue.length > WATCHOUT_LIMITS.leadMinutes) woFail('invalid_watchout_lead_minutes');
+  const out = [];
+  for (const val of rawValue) {
+    if (!Number.isSafeInteger(val) || val < 1 || val > 720) woFail('invalid_watchout_lead_minutes');
+    if (!out.includes(val)) out.push(val);
+  }
+  return out.sort((a, b) => b - a);
+}
+
+function woFindLinkedEventMatch(keyword, projectedOutline, projectedItems) {
+  const needle = keyword.toLowerCase();
+  const candidates = [];
+  for (const item of projectedOutline) {
+    if (item.status === 'done' || item.status === 'skipped') continue;
+    if (typeof item.title !== 'string' || !item.title.toLowerCase().includes(needle)) continue;
+    if (!woValidTime(item.time)) continue;
+    candidates.push({title: item.title, time: item.time, sort_min: woLogicalMinutes(item.time)});
+  }
+  for (const item of projectedItems) {
+    if (item.status === 'done' || item.status === 'dropped') continue;
+    if (typeof item.title !== 'string' || !item.title.toLowerCase().includes(needle)) continue;
+    if (typeof item.due_at !== 'string') continue;
+    const dueMs = Date.parse(item.due_at);
+    if (!Number.isFinite(dueMs)) continue;
+    const localTime = woLocal(dueMs).time;
+    candidates.push({title: item.title, time: localTime, sort_min: woLogicalMinutes(localTime)});
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.sort_min - b.sort_min);
+  return {title: candidates[0].title, time: candidates[0].time};
+}
+
+function woProjectActiveLessons(lessonsDoc, anchors, weekday, {projectedOutline = [], projectedItems = []} = {}) {
   return lessonsDoc.items
     .filter(ls => ls.enabled)
-    .map(ls => ({
-      id: ls.id,
-      trigger: ls.trigger,
-      advice: ls.advice,
-      category: WATCHOUT_LESSON_CATEGORIES.includes(ls.category) ? ls.category : 'reminder',
-      app_packages: [...ls.app_packages],
-      cooldown_minutes: ls.cooldown_minutes,
-      time: ls.time ?? null,
-      resolved_time: woResolveLessonTime(ls.time, anchors),
-      days: ls.days ? [...ls.days] : null,
-      applies_today: woMatchesWeekday(ls.days, weekday),
-    }));
+    .map(ls => {
+      const base = {
+        id: ls.id,
+        trigger: ls.trigger,
+        advice: ls.advice,
+        category: WATCHOUT_LESSON_CATEGORIES.includes(ls.category) ? ls.category : 'reminder',
+        app_packages: [...ls.app_packages],
+        cooldown_minutes: ls.cooldown_minutes,
+        time: ls.time ?? null,
+        resolved_time: woResolveLessonTime(ls.time, anchors),
+        days: ls.days ? [...ls.days] : null,
+        applies_today: woMatchesWeekday(ls.days, weekday),
+      };
+      if (!ls.linked_event) return base;
+      const effectiveLeads = Array.isArray(ls.lead_minutes) && ls.lead_minutes.length > 0
+        ? [...ls.lead_minutes]
+        : [...WATCHOUT_DEFAULT_LEAD_MINUTES];
+      const match = base.applies_today ? woFindLinkedEventMatch(ls.linked_event, projectedOutline, projectedItems) : null;
+      if (!match) {
+        return {
+          ...base,
+          linked_event: ls.linked_event,
+          lead_minutes: effectiveLeads,
+          applies_today: false,
+          lead_times: [],
+          resolved_lead_times: [],
+          matched_event_title: null,
+          matched_event_time: null,
+        };
+      }
+      const resolvedLeadTimes = effectiveLeads.map(m => ({
+        lead_minutes: m,
+        time: woAddMinutesToTime(match.time, -m),
+      }));
+      return {
+        ...base,
+        linked_event: ls.linked_event,
+        lead_minutes: effectiveLeads,
+        applies_today: true,
+        lead_times: resolvedLeadTimes.map(x => x.time),
+        resolved_lead_times: resolvedLeadTimes,
+        matched_event_title: match.title,
+        matched_event_time: match.time,
+      };
+    });
 }
 
 function woNormalizeWorkoutStepInput(rawStep) {
@@ -1678,6 +2276,313 @@ function woLoadPlan(root, includeContent) {
   };
 }
 
+function woLoadPlanHistory(root) {
+  const raw = woReadJson(root, ['plan_history.json'], WATCHOUT_LIMITS.planHistoryBytes, 'watchout-plan-history-v1');
+  if (!raw) return {format: 'watchout-plan-history-v1', updated_at: null, history: []};
+  const history = Array.isArray(raw.history)
+    ? raw.history.filter(h => woObject(h) && (h.markdown === null || typeof h.markdown === 'string')).slice(-WATCHOUT_LIMITS.planHistory)
+    : [];
+  return {format: 'watchout-plan-history-v1', updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null, history};
+}
+
+function woSavePlanHistory(root, doc) {
+  woSaveBoundedJson(root, ['plan_history.json'], {
+    format: 'watchout-plan-history-v1',
+    updated_at: doc.updated_at,
+    history: doc.history.slice(-WATCHOUT_LIMITS.planHistory),
+  }, WATCHOUT_LIMITS.planHistoryBytes);
+}
+
+function woPushPlanHistory(root, previousMarkdown, summary, nowIso) {
+  const doc = woLoadPlanHistory(root);
+  doc.history.push({markdown: previousMarkdown, summary, at: nowIso});
+  if (doc.history.length > WATCHOUT_LIMITS.planHistory) {
+    doc.history.splice(0, doc.history.length - WATCHOUT_LIMITS.planHistory);
+  }
+  doc.updated_at = nowIso;
+  woSavePlanHistory(root, doc);
+}
+
+function woReplaceMarkdownSection(existing, headingQuery, newContent) {
+  const text = String(existing ?? '').replace(/\r\n/g, '\n');
+  const lines = text.length > 0 ? text.split('\n') : [];
+  const queryClean = headingQuery.replace(/^#{1,6}\s*/, '').replace(/\s*#*$/, '').trim().toLowerCase();
+  if (!queryClean) woFail('invalid_watchout_section_heading');
+  const headingRe = /^(#{1,4})\s+(.+?)\s*#*$/;
+  const headings = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trimStart();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = lines[i].match(headingRe);
+    if (match) {
+      headings.push({index: i, level: match[1].length, title: match[2].trim(), lower: match[2].trim().toLowerCase()});
+    }
+  }
+  const target = headings.find(h => h.lower === queryClean) ?? headings.find(h => h.lower.includes(queryClean));
+  if (!target) woFail('watchout_plan_section_not_found');
+  let endIndex = lines.length;
+  for (const h of headings) {
+    if (h.index > target.index && h.level <= target.level) {
+      endIndex = h.index;
+      break;
+    }
+  }
+  const body = newContent.replace(/\r\n/g, '\n').trimEnd();
+  const startsWithHeading = headingRe.test(body.trimStart().split('\n')[0] ?? '');
+  const replacementLines = startsWithHeading ? body.split('\n') : [lines[target.index], ...body.split('\n')];
+  const before = lines.slice(0, target.index);
+  const after = lines.slice(endIndex);
+  const result = [
+    ...before,
+    ...replacementLines,
+    ...(after.length > 0 && replacementLines.at(-1) !== '' ? [''] : []),
+    ...after,
+  ].join('\n').trimEnd() + '\n';
+  return result;
+}
+
+// ---------- weight ledger ----------
+function woLoadWeight(root) {
+  const raw = woReadJson(root, ['weight.json'], WATCHOUT_LIMITS.weightBytes, 'watchout-weight-v1');
+  if (!raw) return {format: 'watchout-weight-v1', updated_at: null, entries: [], history: []};
+  const entries = Array.isArray(raw.entries) ? raw.entries.filter(e => woObject(e)
+    && typeof e.id === 'string' && WATCHOUT_WEIGHT_ID_RE.test(e.id)
+    && watchoutValidDate(e.date)
+    && typeof e.weight_kg === 'number' && Number.isFinite(e.weight_kg)).map(e => ({
+    id: e.id,
+    date: e.date,
+    recorded_at: typeof e.recorded_at === 'string' ? e.recorded_at : null,
+    weight_kg: woRound2(e.weight_kg),
+    timing: WATCHOUT_WEIGHT_TIMINGS.includes(e.timing) ? e.timing : 'morning',
+    body_fat_pct: typeof e.body_fat_pct === 'number' && Number.isFinite(e.body_fat_pct) ? woRound1(e.body_fat_pct) : null,
+    note: typeof e.note === 'string' && e.note ? e.note : null,
+  })) : [];
+  const history = Array.isArray(raw.history)
+    ? raw.history.filter(h => woObject(h) && Array.isArray(h.entries)).slice(-WATCHOUT_LIMITS.weightHistory)
+    : [];
+  return {
+    format: 'watchout-weight-v1',
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    entries,
+    history,
+  };
+}
+
+function woSaveWeight(root, doc) {
+  woSaveBoundedJson(root, ['weight.json'], {
+    format: 'watchout-weight-v1',
+    updated_at: doc.updated_at,
+    entries: doc.entries,
+    history: doc.history.slice(-WATCHOUT_LIMITS.weightHistory),
+  }, WATCHOUT_LIMITS.weightBytes);
+}
+
+function woPushWeightHistory(doc, summary, nowIso) {
+  doc.history.push({entries: woClone(doc.entries), summary, at: nowIso});
+  if (doc.history.length > WATCHOUT_LIMITS.weightHistory) {
+    doc.history.splice(0, doc.history.length - WATCHOUT_LIMITS.weightHistory);
+  }
+}
+
+function woSortWeightEntries(entries) {
+  return entries
+    .map((entry, idx) => ({entry, idx}))
+    .sort((a, b) => {
+      if (a.entry.date !== b.entry.date) return a.entry.date < b.entry.date ? -1 : 1;
+      const ra = a.entry.recorded_at ?? '';
+      const rb = b.entry.recorded_at ?? '';
+      if (ra !== rb) return ra < rb ? -1 : 1;
+      return a.idx - b.idx;
+    })
+    .map(item => item.entry);
+}
+
+function woBuildDailyWeightSeries(sortedEntries, startDate, endDate) {
+  const byDate = new Map();
+  for (const e of sortedEntries) {
+    if (e.date >= startDate && e.date <= endDate) byDate.set(e.date, e);
+  }
+  return [...byDate.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([, e]) => ({
+      date: e.date,
+      weight_kg: e.weight_kg,
+      timing: e.timing,
+      body_fat_pct: e.body_fat_pct,
+      note: e.note,
+      id: e.id,
+      recorded_at: e.recorded_at,
+    }));
+}
+
+function woAverageWeight(series) {
+  if (!series.length) return null;
+  return woRound2(series.reduce((acc, item) => acc + item.weight_kg, 0) / series.length);
+}
+
+function woBuildWeightTrend(doc, targetDate, days = 30) {
+  const sorted = woSortWeightEntries(doc.entries);
+  const eligible = sorted.filter(e => e.date <= targetDate);
+  const latestEntry = eligible.length > 0 ? {...eligible.at(-1)} : null;
+  const previousEntry = eligible.length > 1 ? {...eligible.at(-2)} : null;
+  const todayEligible = eligible.filter(e => e.date === targetDate);
+  const todayEntry = todayEligible.length > 0 ? {...todayEligible.at(-1)} : null;
+  const deltaVsPrevKg = latestEntry && previousEntry
+    ? woRound2(latestEntry.weight_kg - previousEntry.weight_kg)
+    : null;
+  const windowStart = woAddDays(targetDate, -(days - 1));
+  const windowEntries = eligible.filter(e => e.date >= windowStart).map(e => ({...e}));
+  const dailySeries = woBuildDailyWeightSeries(eligible, windowStart, targetDate);
+  const series7d = woBuildDailyWeightSeries(eligible, woAddDays(targetDate, -6), targetDate);
+  const series30d = woBuildDailyWeightSeries(eligible, woAddDays(targetDate, -29), targetDate);
+  const weights = windowEntries.map(e => e.weight_kg);
+  return {
+    today: targetDate,
+    today_entry: todayEntry,
+    latest_entry: latestEntry,
+    previous_entry: previousEntry,
+    delta_vs_prev_kg: deltaVsPrevKg,
+    avg_7d_kg: woAverageWeight(series7d),
+    avg_30d_kg: woAverageWeight(series30d),
+    min_period_kg: weights.length ? Math.min(...weights) : null,
+    max_period_kg: weights.length ? Math.max(...weights) : null,
+    total_entries: doc.entries.length,
+    daily_series: dailySeries,
+    entries: windowEntries,
+  };
+}
+
+function woBuildWeightSummary(doc, targetDate) {
+  const trend = woBuildWeightTrend(doc, targetDate, 30);
+  return {
+    today_kg: trend.today_entry?.weight_kg ?? null,
+    latest_kg: trend.latest_entry?.weight_kg ?? null,
+    latest_date: trend.latest_entry?.date ?? null,
+    delta_vs_prev_kg: trend.delta_vs_prev_kg,
+    avg_7d_kg: trend.avg_7d_kg,
+  };
+}
+
+// ---------- rehab PT course ledger ----------
+function woLoadPtLedger(root) {
+  const raw = woReadJson(root, ['pt_ledger.json'], WATCHOUT_LIMITS.ptBytes, 'watchout-pt-v1');
+  if (!raw) {
+    return {
+      format: 'watchout-pt-v1',
+      updated_at: null,
+      configured: false,
+      config: {...WATCHOUT_DEFAULT_PT_CONFIG},
+      sessions: [],
+      history: [],
+    };
+  }
+  const rawCfg = woObject(raw.config) ? raw.config : {};
+  const config = {
+    package_name: typeof rawCfg.package_name === 'string' && rawCfg.package_name.trim() ? rawCfg.package_name.trim() : WATCHOUT_DEFAULT_PT_CONFIG.package_name,
+    total_sessions: Number.isSafeInteger(rawCfg.total_sessions) && rawCfg.total_sessions >= 1 && rawCfg.total_sessions <= 200
+      ? rawCfg.total_sessions
+      : WATCHOUT_DEFAULT_PT_CONFIG.total_sessions,
+    total_cost_cny: typeof rawCfg.total_cost_cny === 'number' && Number.isFinite(rawCfg.total_cost_cny) && rawCfg.total_cost_cny >= 0 && rawCfg.total_cost_cny <= 1000000
+      ? woRound2(rawCfg.total_cost_cny)
+      : WATCHOUT_DEFAULT_PT_CONFIG.total_cost_cny,
+    cycle_note: typeof rawCfg.cycle_note === 'string' ? rawCfg.cycle_note : WATCHOUT_DEFAULT_PT_CONFIG.cycle_note,
+  };
+  const sessions = Array.isArray(raw.sessions) ? raw.sessions.filter(s => woObject(s)
+    && typeof s.id === 'string' && WATCHOUT_PT_ID_RE.test(s.id)
+    && watchoutValidDate(s.date)
+    && typeof s.coach_focus === 'string' && s.coach_focus.trim()).map((s, idx) => ({
+    id: s.id,
+    date: s.date,
+    session_number: Number.isSafeInteger(s.session_number) && s.session_number >= 1 ? s.session_number : idx + 1,
+    session_type: WATCHOUT_PT_TYPES.includes(s.session_type) ? s.session_type : 'rehab_correction',
+    coach_focus: s.coach_focus,
+    movements: typeof s.movements === 'string' && s.movements ? s.movements : null,
+    feeling: typeof s.feeling === 'string' && s.feeling ? s.feeling : null,
+    pain_score: typeof s.pain_score === 'number' && Number.isFinite(s.pain_score) && s.pain_score >= 0 && s.pain_score <= 10
+      ? woRound1(s.pain_score)
+      : null,
+    homework: typeof s.homework === 'string' && s.homework ? s.homework : null,
+    recorded_at: typeof s.recorded_at === 'string' ? s.recorded_at : null,
+  })) : [];
+  const history = Array.isArray(raw.history)
+    ? raw.history.filter(h => woObject(h) && woObject(h.config) && Array.isArray(h.sessions)).slice(-WATCHOUT_LIMITS.ptHistory)
+    : [];
+  return {
+    format: 'watchout-pt-v1',
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : null,
+    configured: typeof raw.configured === 'boolean' ? raw.configured : (Boolean(raw.config) || sessions.length > 0),
+    config,
+    sessions,
+    history,
+  };
+}
+
+function woSavePtLedger(root, doc) {
+  woSaveBoundedJson(root, ['pt_ledger.json'], {
+    format: 'watchout-pt-v1',
+    updated_at: doc.updated_at,
+    configured: doc.configured,
+    config: doc.config,
+    sessions: doc.sessions,
+    history: doc.history.slice(-WATCHOUT_LIMITS.ptHistory),
+  }, WATCHOUT_LIMITS.ptBytes);
+}
+
+function woPushPtHistory(doc, summary, nowIso) {
+  doc.history.push({
+    configured: doc.configured,
+    config: woClone(doc.config),
+    sessions: woClone(doc.sessions),
+    summary,
+    at: nowIso,
+  });
+  if (doc.history.length > WATCHOUT_LIMITS.ptHistory) {
+    doc.history.splice(0, doc.history.length - WATCHOUT_LIMITS.ptHistory);
+  }
+}
+
+function woProjectPtSummary(doc) {
+  const completed = doc.sessions.length;
+  const total = doc.config.total_sessions;
+  const cycleSessions = doc.sessions.filter(s => s.session_type === 'rehab_correction' || s.session_type === 'core_training');
+  const nextSuggested = cycleSessions.length >= 2
+    && cycleSessions.at(-1).session_type === 'rehab_correction'
+    && cycleSessions.at(-2).session_type === 'rehab_correction'
+    ? 'core_training'
+    : 'rehab_correction';
+  return {
+    configured: doc.configured,
+    package_name: doc.config.package_name,
+    total_sessions: total,
+    completed_sessions: completed,
+    remaining_sessions: Math.max(0, total - completed),
+    cost_per_session_cny: total > 0 ? woRound2(doc.config.total_cost_cny / total) : 0,
+    cycle_note: doc.config.cycle_note,
+    next_suggested_type: nextSuggested,
+    latest_session: doc.sessions.length > 0 ? {...doc.sessions.at(-1)} : null,
+  };
+}
+
+function woFormatPtDiaryMarkdown(session, totalSessions) {
+  const label = WATCHOUT_PT_TYPE_LABELS[session.session_type] ?? '其他训练';
+  const lines = [
+    `【康复私教 #${session.session_number}/${totalSessions} · ${label}】`,
+    `- 重点：${session.coach_focus}`,
+  ];
+  if (session.movements) lines.push(`- 动作与细节：${session.movements}`);
+  const feelingParts = [];
+  if (session.feeling) feelingParts.push(session.feeling);
+  if (session.pain_score !== null && session.pain_score !== undefined) feelingParts.push(`痛感 ${session.pain_score}/10`);
+  if (feelingParts.length > 0) lines.push(`- 体感与痛感：${feelingParts.join('；')}`);
+  if (session.homework) lines.push(`- 课后作业：${session.homework}`);
+  return lines.join('\n');
+}
+
 export function createWatchoutTools({stateDir, now = () => Date.now(), mapError = error => error}) {
   const config = loadWatchoutConfig(stateDir);
   if (!config) return null;
@@ -1717,10 +2622,14 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     const day = woLoadDay(root, date);
     const mode = woProjectMode(day.mode, t);
     const anchors = woResolveAnchors(outline, day, date);
-    const allOutline = woProjectOutline(outline, day, {date, today, nowMs: t, anchors, state});
+    const overridesDoc = woLoadOverrides(root);
+    const activeOverrides = woFilterActiveOverrides(overridesDoc.items, date).map(woProjectOverride);
+    const allOutline = woProjectOutline(outline, day, {date, today, nowMs: t, anchors, state, overrides: overridesDoc.items});
     const allItems = woProjectItems(day.items, t);
     const weekly = woComputeWeeklyMetrics(root, outline, date, day);
-    const activeLessons = woProjectActiveLessons(woLoadLessons(root), anchors, weekday);
+    const activeLessons = woProjectActiveLessons(woLoadLessons(root), anchors, weekday, {projectedOutline: allOutline, projectedItems: allItems});
+    const weightSummary = woBuildWeightSummary(woLoadWeight(root), date);
+    const ptSummary = woProjectPtSummary(woLoadPtLedger(root));
     const workout = woLoadWorkout(root);
     const activeWorkout = workout && workout.date === date && workout.status === 'active' ? woProjectWorkout(workout) : null;
     const counts = {
@@ -1756,6 +2665,9 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       ...(includeWeekly ? {weekly_metrics: weekly} : {}),
       items: tempItems,
       active_lessons: activeLessons,
+      active_overrides: activeOverrides,
+      weight_summary: weightSummary,
+      pt_summary: ptSummary,
       active_workout: activeWorkout,
       counts,
       call_brief: callBrief,
@@ -1767,11 +2679,11 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     };
   }
 
-  function woResolveTarget(outline, day, {id, query, action, nowMs, date}) {
+  function woResolveTarget(outline, day, {id, query, action, nowMs, date, projectedOutline = null}) {
     const hasId = id !== undefined, hasQuery = query !== undefined;
     if (hasId === hasQuery) woFail('invalid_request');
     const weekday = woWeekdayOf(date);
-    const enabledOutline = outline.items.filter(i => i.enabled && woMatchesWeekday(i.days, weekday));
+    const enabledOutline = projectedOutline ?? outline.items.filter(i => i.enabled && woMatchesWeekday(i.days, weekday));
     if (hasId) {
       if (typeof id !== 'string' || !WATCHOUT_ID_RE.test(id)) woFail('invalid_watchout_id');
       const temp = day.items.find(i => i.id === id);
@@ -1904,7 +2816,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       woSaveDay(root, day);
       const state = woLoadState(root);
       const anchors = woResolveAnchors(outline, day, date);
-      const outlineItems = woProjectOutline(outline, day, {date, today, nowMs: t, anchors, state});
+      const overridesDoc = woLoadOverrides(root);
+      const outlineItems = woProjectOutline(outline, day, {date, today, nowMs: t, anchors, state, overrides: overridesDoc.items});
       return {
         action: 'wake',
         date,
@@ -2194,7 +3107,10 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
         snoozeUntil = woIsoLocal(t + mins * 60000);
       }
       const note = woOptionalText(input.note, 300, 'invalid_watchout_note');
-      const target = woResolveTarget(outline, day, {id: input.id, query: input.query, action, nowMs: t, date});
+      const state = woLoadState(root);
+      const overridesDoc = woLoadOverrides(root);
+      const currentProjected = woProjectOutline(outline, day, {date, today, nowMs: t, state, overrides: overridesDoc.items});
+      const target = woResolveTarget(outline, day, {id: input.id, query: input.query, action, nowMs: t, date, projectedOutline: currentProjected});
       woPushDayHistory(day, `${action}:${target.item.id}:${target.item.title}`, nowIso);
       if (target.source === 'outline') {
         const prev = day.outline_status[target.item.id];
@@ -2206,8 +3122,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
           note: note !== undefined ? note : (prev?.note ?? null),
         };
         woSaveDay(root, day);
-        const state = woLoadState(root);
-        const projected = woProjectOutline(outline, day, {date, today, nowMs: t, state}).find(i => i.id === target.item.id);
+        const projected = woProjectOutline(outline, day, {date, today, nowMs: t, state, overrides: overridesDoc.items}).find(i => i.id === target.item.id);
         return {action, date, source: 'outline', item: projected, recorded: true};
       }
       const tempStatus = action === 'done' ? 'done' : action === 'reopen' ? 'pending' : action === 'snooze' ? 'snoozed' : 'dropped';
@@ -2325,9 +3240,10 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     if (!woObject(rawInput)) woFail('invalid_request');
     const allLessonKeys = [
       'action', 'id', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days',
+      'linked_event', 'lead_minutes',
       'include_disabled', 'target_frontend', 'purpose', 'checklist_ids', 'opening_hint', 'ttl_minutes',
     ];
-    const keepForUpdate = rawInput.action === 'update' ? ['time', 'days'] : [];
+    const keepForUpdate = rawInput.action === 'update' ? ['time', 'days', 'linked_event', 'lead_minutes'] : [];
     const input = stripUnusedEmpty(rawInput, allLessonKeys, keepForUpdate);
     const action = input.action ?? 'list';
     if (!WATCHOUT_LESSON_ACTIONS.includes(action)) woFail('invalid_watchout_lesson_action');
@@ -2401,7 +3317,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     };
 
     if (action === 'add') {
-      checkArgs(input, ['action', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days'], ['trigger', 'advice']);
+      checkArgs(input, ['action', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days', 'linked_event', 'lead_minutes'], ['trigger', 'advice']);
       if (doc.items.length >= WATCHOUT_LIMITS.lessons) woFail('watchout_lessons_full');
       const trigger = woCleanText(input.trigger, 1, 120, 'invalid_watchout_trigger');
       const advice = woCleanText(input.advice, 1, 240, 'invalid_watchout_advice');
@@ -2417,8 +3333,11 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       if (typeof enabled !== 'boolean') woFail('invalid_request');
       const time = woParseLessonTime(input.time);
       const days = woParseLessonDays(input.days);
+      const linkedEvent = woParseLinkedEvent(input.linked_event);
+      const parsedLead = woParseLeadMinutes(input.lead_minutes);
+      const leadMinutes = linkedEvent ? (parsedLead ?? [...WATCHOUT_DEFAULT_LEAD_MINUTES]) : parsedLead;
       let appPackages = (explicitEmptyPackages && !hasAppNames) ? [] : woMergePackages(fromPackages, fromNames);
-      if (appPackages.length === 0 && time === null && !explicitEmptyPackages) {
+      if (appPackages.length === 0 && time === null && linkedEvent === null && !explicitEmptyPackages) {
         const detected = woMatchAliasPackages(trigger);
         if (detected.length > 0) {
           appPackages = woMergePackages(detected);
@@ -2438,6 +3357,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
         enabled,
         time,
         days,
+        linked_event: linkedEvent,
+        lead_minutes: leadMinutes,
         created_at: nowIso,
         updated_at: nowIso,
       };
@@ -2449,11 +3370,11 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     }
 
     if (action === 'update') {
-      checkArgs(input, ['action', 'id', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days'], ['id']);
+      checkArgs(input, ['action', 'id', 'trigger', 'advice', 'category', 'app_packages', 'app_names', 'cooldown_minutes', 'enabled', 'time', 'days', 'linked_event', 'lead_minutes'], ['id']);
       if (typeof input.id !== 'string' || !WATCHOUT_LESSON_ID_RE.test(input.id)) woFail('invalid_watchout_lesson_id');
       const resolvedFromNames = input.app_names !== undefined ? woResolveAppNames(input.app_names) : null;
       const hasAppNames = Array.isArray(input.app_names) && input.app_names.length > 0;
-      if (!['trigger', 'advice', 'category', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days'].some(k => input[k] !== undefined) && !hasAppNames) {
+      if (!['trigger', 'advice', 'category', 'app_packages', 'cooldown_minutes', 'enabled', 'time', 'days', 'linked_event', 'lead_minutes'].some(k => input[k] !== undefined) && !hasAppNames) {
         woFail('invalid_request');
       }
       const lesson = doc.items.find(i => i.id === input.id);
@@ -2483,6 +3404,17 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       const nextEnabled = input.enabled ?? lesson.enabled;
       const nextTime = input.time !== undefined ? woParseLessonTime(input.time) : (lesson.time ?? null);
       const nextDays = input.days !== undefined ? woParseLessonDays(input.days) : (lesson.days ?? null);
+      const nextLinkedEvent = input.linked_event !== undefined ? woParseLinkedEvent(input.linked_event) : (lesson.linked_event ?? null);
+      let nextLeadMinutes;
+      if (input.lead_minutes !== undefined) {
+        nextLeadMinutes = woParseLeadMinutes(input.lead_minutes);
+      } else if (input.linked_event !== undefined && nextLinkedEvent === null) {
+        nextLeadMinutes = null;
+      } else if (nextLinkedEvent !== null && !(Array.isArray(lesson.lead_minutes) && lesson.lead_minutes.length > 0)) {
+        nextLeadMinutes = [...WATCHOUT_DEFAULT_LEAD_MINUTES];
+      } else {
+        nextLeadMinutes = lesson.lead_minutes ?? null;
+      }
       pushHistory(`update:${lesson.id}:${lesson.trigger}`);
       lesson.trigger = nextTrigger;
       lesson.advice = nextAdvice;
@@ -2492,6 +3424,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       lesson.enabled = nextEnabled;
       lesson.time = nextTime;
       lesson.days = nextDays;
+      lesson.linked_event = nextLinkedEvent;
+      lesson.lead_minutes = nextLeadMinutes;
       lesson.updated_at = nowIso;
       doc.updated_at = nowIso;
       woSaveLessons(root, doc);
@@ -2510,14 +3444,775 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     return {action: 'delete', removed, recorded: true};
   }
 
+  function watchoutPlan(rawInput = {}) {
+    if (!woObject(rawInput)) woFail('invalid_request');
+    const allPlanKeys = [
+      'action', 'date', 'id', 'title',
+      'plan_mode', 'section_heading', 'content',
+      'outline_item', 'wake_weekday', 'wake_weekend', 'noon_weekday', 'bed_fixed',
+      'start_date', 'end_date', 'days', 'blocked_window', 'suppress_item_ids', 'inject_items', 'enabled', 'include_expired',
+      'skip_item_ids', 'skip_query', 'add_item',
+      'package_name', 'total_sessions', 'total_cost_cny', 'cycle_note',
+      'session_number', 'session_type', 'coach_focus', 'movements', 'feeling', 'pain_score', 'homework',
+    ];
+    const keepForUpdate = rawInput.action === 'update_override'
+      ? ['days', 'blocked_window', 'suppress_item_ids', 'inject_items']
+      : (rawInput.action === 'pt_update_latest' ? ['movements', 'feeling', 'homework'] : []);
+    const input = stripUnusedEmpty(rawInput, allPlanKeys, keepForUpdate);
+    checkArgs(input, allPlanKeys, ['action']);
+    const action = input.action;
+    if (!WATCHOUT_PLAN_ACTIONS.includes(action)) woFail('invalid_watchout_plan_action');
+    const t = now(), nowIso = woIsoLocal(t), today = watchoutDayOf(t);
+    if (input.date !== undefined && !watchoutValidDate(input.date)) woFail('invalid_watchout_date');
+    const date = input.date ?? today;
+
+    if (action === 'get') {
+      checkArgs(input, ['action', 'date', 'include_expired'], ['action']);
+      if (input.include_expired !== undefined && typeof input.include_expired !== 'boolean') woFail('invalid_request');
+      const includeExpired = input.include_expired ?? true;
+      const plan = woLoadPlan(root, true);
+      const ovDoc = woLoadOverrides(root);
+      const activeOverrides = woFilterActiveOverrides(ovDoc.items, date).map(woProjectOverride);
+      const allOverrides = (includeExpired ? ovDoc.items : ovDoc.items.filter(ov => ov.end_date >= date)).map(woProjectOverride);
+      const ptSummary = woProjectPtSummary(woLoadPtLedger(root));
+      return {
+        action: 'get',
+        date,
+        plan_available: plan.available,
+        plan_markdown: plan.markdown,
+        active_overrides: activeOverrides,
+        all_overrides: allOverrides,
+        pt_summary: ptSummary,
+      };
+    }
+
+    if (action === 'update_plan') {
+      checkArgs(input, ['action', 'plan_mode', 'section_heading', 'content'], ['action', 'content']);
+      if (typeof input.content !== 'string' || input.content.includes('\0') || !input.content.trim()) {
+        woFail('invalid_watchout_plan_content');
+      }
+      const rawContent = input.content.replace(/\r\n/g, '\n');
+      if ([...rawContent].length > WATCHOUT_LIMITS.planChars) woFail('watchout_plan_too_large');
+      const sectionHeading = input.section_heading !== undefined ? woCleanText(input.section_heading, 1, 160, 'invalid_watchout_section_heading') : null;
+      const planMode = input.plan_mode ?? (sectionHeading ? 'replace_section' : 'replace_all');
+      if (!WATCHOUT_PLAN_MODES.includes(planMode)) woFail('invalid_watchout_plan_mode');
+      const existing = woReadText(root, ['plan.md'], WATCHOUT_LIMITS.planBytes);
+      let nextMarkdown;
+      if (planMode === 'replace_section') {
+        if (!sectionHeading) woFail('invalid_watchout_section_heading');
+        if (existing === null) woFail('watchout_plan_section_not_found');
+        nextMarkdown = woReplaceMarkdownSection(existing, sectionHeading, rawContent);
+      } else if (planMode === 'append') {
+        const trimmedExisting = (existing ?? '').replace(/\r\n/g, '\n').trimEnd();
+        nextMarkdown = (trimmedExisting ? trimmedExisting + '\n\n' : '') + rawContent.trim() + '\n';
+      } else {
+        nextMarkdown = rawContent.trim() + '\n';
+      }
+      if ([...nextMarkdown.trim()].length > WATCHOUT_LIMITS.planChars || Buffer.byteLength(nextMarkdown) > WATCHOUT_LIMITS.planBytes) {
+        woFail('watchout_plan_too_large');
+      }
+      woPushPlanHistory(root, existing, `update_plan:${planMode}${sectionHeading ? ':' + sectionHeading : ''}`, nowIso);
+      woWriteAtomic(root, ['plan.md'], nextMarkdown);
+      const cleanOut = nextMarkdown.trim();
+      return {
+        action: 'update_plan',
+        plan_mode: planMode,
+        section_heading: sectionHeading,
+        plan_available: true,
+        chars: [...cleanOut].length,
+        plan_markdown: cleanOut,
+        recorded: true,
+      };
+    }
+
+    if (action === 'undo_plan') {
+      checkArgs(input, ['action'], ['action']);
+      const hist = woLoadPlanHistory(root);
+      if (!hist.history.length) woFail('watchout_nothing_to_undo');
+      const snap = hist.history.pop();
+      hist.updated_at = nowIso;
+      if (snap.markdown === null) woRemoveFile(root, ['plan.md']);
+      else woWriteAtomic(root, ['plan.md'], snap.markdown);
+      woSavePlanHistory(root, hist);
+      return {
+        action: 'undo_plan',
+        undone: snap.summary ?? '上一次计划修改',
+        plan_available: snap.markdown !== null,
+        plan_markdown: snap.markdown !== null ? snap.markdown.replace(/\r\n/g, '\n').trim() : null,
+        recorded: true,
+      };
+    }
+
+    if (action === 'upsert_outline_item') {
+      checkArgs(input, ['action', 'outline_item', 'date'], ['action', 'outline_item']);
+      if (!woObject(input.outline_item)) woFail('invalid_watchout_outline_item');
+      const allowedItemKeys = [
+        'id', 'kind', 'title', 'tier', 'max_level', 'time', 'window_end', 'days',
+        'category', 'sub_items', 'notes', 'enabled', 'progression_key', 'absence_check',
+      ];
+      if (Object.keys(input.outline_item).some(k => !allowedItemKeys.includes(k))) woFail('invalid_watchout_outline_item');
+      const cleanItem = {};
+      for (const [k, v] of Object.entries(input.outline_item)) {
+        if (v === undefined) continue;
+        if (v === '' && !['time', 'window_end', 'notes', 'progression_key', 'absence_check'].includes(k)) continue;
+        cleanItem[k] = v;
+      }
+      if (typeof cleanItem.id !== 'string' || !WATCHOUT_ID_RE.test(cleanItem.id)) woFail('invalid_watchout_id');
+      woCleanText(cleanItem.title, 1, 160, 'invalid_watchout_outline_item');
+      const {previousRaw, raw} = woLoadRawOutlineForEdit(root, nowIso);
+      const listKey = Array.isArray(raw.nodes) ? 'nodes' : (Array.isArray(raw.items) ? 'items' : 'nodes');
+      if (!Array.isArray(raw[listKey])) raw[listKey] = [];
+      const list = raw[listKey];
+      const idx = list.findIndex(entry => woObject(entry) && entry.id === cleanItem.id);
+      const prevEntry = idx >= 0 ? list[idx] : {};
+      const merged = {...prevEntry};
+      for (const [k, v] of Object.entries(cleanItem)) {
+        if (k === 'time') {
+          delete merged.at;
+          if (merged.window) delete merged.window;
+          merged.time = v === '' || v === null ? null : v;
+        } else if (k === 'window_end') {
+          if (Array.isArray(merged.window)) {
+            if (merged.time === undefined && merged.at === undefined) merged.time = merged.window[0];
+            delete merged.window;
+          } else if (woObject(merged.window)) {
+            if (merged.time === undefined && merged.at === undefined) merged.time = merged.window.start ?? null;
+            delete merged.window;
+          }
+          merged.window_end = v === '' || v === null ? null : v;
+        } else if (k === 'notes' || k === 'progression_key' || k === 'absence_check') {
+          merged[k] = v === '' || v === null ? null : v;
+        } else if (k === 'days') {
+          merged.days = Array.isArray(v) && v.length === 0 ? null : v;
+        } else {
+          merged[k] = v;
+        }
+      }
+      if (idx >= 0) list[idx] = merged;
+      else list.push(merged);
+      raw.updated_at = nowIso;
+      const normalized = woNormalizeOutline(raw);
+      woPushOutlineHistory(root, previousRaw, `upsert_outline_item:${cleanItem.id}:${cleanItem.title}`, nowIso);
+      woWriteAtomic(root, ['outline.json'], JSON.stringify(raw, null, 2) + '\n');
+      const state = woLoadState(root);
+      const day = woLoadDay(root, date);
+      const projected = woProjectOutline(normalized, day, {date, today, nowMs: t, state}).find(i => i.id === cleanItem.id) ?? null;
+      return {
+        action: 'upsert_outline_item',
+        item: projected,
+        outline_items_count: normalized.items.length,
+        recorded: true,
+      };
+    }
+
+    if (action === 'remove_outline_item') {
+      checkArgs(input, ['action', 'id'], ['action', 'id']);
+      if (typeof input.id !== 'string' || !WATCHOUT_ID_RE.test(input.id)) woFail('invalid_watchout_id');
+      const {existed, previousRaw, raw} = woLoadRawOutlineForEdit(root, nowIso);
+      if (!existed) woFail('watchout_outline_item_not_found');
+      const listKey = Array.isArray(raw.nodes) ? 'nodes' : (Array.isArray(raw.items) ? 'items' : null);
+      let removedTitle = null;
+      let removed = false;
+      if (listKey) {
+        const idx = raw[listKey].findIndex(entry => woObject(entry) && entry.id === input.id);
+        if (idx >= 0) {
+          removedTitle = raw[listKey][idx].title ?? raw[listKey][idx].label ?? raw[listKey][idx].name ?? input.id;
+          raw[listKey].splice(idx, 1);
+          removed = true;
+        }
+      }
+      if (!removed && Array.isArray(raw.rules)) {
+        const idx = raw.rules.findIndex(entry => woObject(entry) && entry.id === input.id);
+        if (idx >= 0) {
+          removedTitle = raw.rules[idx].title ?? raw.rules[idx].trigger ?? input.id;
+          raw.rules.splice(idx, 1);
+          removed = true;
+        }
+      }
+      if (!removed) woFail('watchout_outline_item_not_found');
+      raw.updated_at = nowIso;
+      const normalized = woNormalizeOutline(raw);
+      woPushOutlineHistory(root, previousRaw, `remove_outline_item:${input.id}:${removedTitle}`, nowIso);
+      woWriteAtomic(root, ['outline.json'], JSON.stringify(raw, null, 2) + '\n');
+      return {
+        action: 'remove_outline_item',
+        id: input.id,
+        removed_title: removedTitle,
+        outline_items_count: normalized.items.length,
+        recorded: true,
+      };
+    }
+
+    if (action === 'update_anchors') {
+      checkArgs(input, ['action', 'wake_weekday', 'wake_weekend', 'noon_weekday', 'bed_fixed', 'date'], ['action']);
+      if (input.wake_weekday === undefined && input.wake_weekend === undefined
+        && input.noon_weekday === undefined && input.bed_fixed === undefined) {
+        woFail('invalid_request');
+      }
+      for (const k of ['wake_weekday', 'wake_weekend', 'noon_weekday', 'bed_fixed']) {
+        if (input[k] !== undefined && !woValidTime(input[k])) woFail('invalid_watchout_time');
+      }
+      const {previousRaw, raw} = woLoadRawOutlineForEdit(root, nowIso);
+      if (!woObject(raw.anchors)) raw.anchors = {};
+      if (input.wake_weekday !== undefined || input.wake_weekend !== undefined) {
+        const prevW = woObject(raw.anchors.W) ? raw.anchors.W : {};
+        const prevFb = woObject(prevW.fallback) ? prevW.fallback : {};
+        raw.anchors.W = {
+          fallback: {
+            weekday: input.wake_weekday ?? prevFb.weekday ?? '08:00',
+            weekend: input.wake_weekend ?? prevFb.weekend ?? '09:30',
+          },
+        };
+      }
+      if (input.noon_weekday !== undefined) {
+        const prevN = woObject(raw.anchors.N) ? raw.anchors.N : {};
+        raw.anchors.N = {
+          weekday: input.noon_weekday,
+          weekend: prevN.weekend ?? 'W+4h',
+        };
+      }
+      if (input.bed_fixed !== undefined) {
+        raw.anchors.B = {fixed: input.bed_fixed};
+      }
+      raw.updated_at = nowIso;
+      const normalized = woNormalizeOutline(raw);
+      woPushOutlineHistory(root, previousRaw, 'update_anchors', nowIso);
+      woWriteAtomic(root, ['outline.json'], JSON.stringify(raw, null, 2) + '\n');
+      return {
+        action: 'update_anchors',
+        anchors: woResolveAnchors(normalized, {wake_at: null}, date),
+        recorded: true,
+      };
+    }
+
+    if (action === 'undo_outline') {
+      checkArgs(input, ['action'], ['action']);
+      const hist = woLoadOutlineHistory(root);
+      if (!hist.history.length) woFail('watchout_nothing_to_undo');
+      const snap = hist.history.pop();
+      hist.updated_at = nowIso;
+      if (snap.outline === null) woRemoveFile(root, ['outline.json']);
+      else woWriteAtomic(root, ['outline.json'], JSON.stringify(snap.outline, null, 2) + '\n');
+      woSaveOutlineHistory(root, hist);
+      return {action: 'undo_outline', undone: snap.summary ?? '上一次大纲修改', recorded: true};
+    }
+
+    if (action === 'list_overrides') {
+      checkArgs(input, ['action', 'date', 'include_expired'], ['action']);
+      if (input.include_expired !== undefined && typeof input.include_expired !== 'boolean') woFail('invalid_request');
+      const includeExpired = input.include_expired ?? true;
+      const ovDoc = woLoadOverrides(root);
+      const activeOverrides = woFilterActiveOverrides(ovDoc.items, date).map(woProjectOverride);
+      const allOverrides = (includeExpired ? ovDoc.items : ovDoc.items.filter(ov => ov.end_date >= date)).map(woProjectOverride);
+      return {
+        action: 'list_overrides',
+        date,
+        active_overrides: activeOverrides,
+        all_overrides: allOverrides,
+        total: allOverrides.length,
+      };
+    }
+
+    if (action === 'add_override') {
+      checkArgs(input, ['action', 'title', 'start_date', 'end_date', 'days', 'blocked_window', 'suppress_item_ids', 'inject_items', 'enabled'], ['action', 'title']);
+      const ovDoc = woLoadOverrides(root);
+      if (ovDoc.items.length >= WATCHOUT_LIMITS.overrides) woFail('watchout_overrides_full');
+      const title = woCleanText(input.title, 1, 120, 'invalid_watchout_override');
+      const startDate = input.start_date ?? today;
+      if (!watchoutValidDate(startDate)) woFail('invalid_watchout_override_dates');
+      const endDate = input.end_date ?? startDate;
+      if (!watchoutValidDate(endDate) || endDate < startDate) woFail('invalid_watchout_override_dates');
+      let days = null;
+      if (Array.isArray(input.days) && input.days.length > 0) {
+        try { days = woNormalizeDays(input.days); } catch { woFail('invalid_watchout_override'); }
+      } else if (input.days !== undefined && !Array.isArray(input.days)) {
+        woFail('invalid_watchout_override');
+      }
+      const blockedWindow = woNormalizeBlockedWindow(input.blocked_window);
+      const suppressItemIds = woNormalizeSuppressIds(input.suppress_item_ids);
+      const injectItems = woNormalizeInjectItems(input.inject_items);
+      const enabled = input.enabled ?? true;
+      if (typeof enabled !== 'boolean') woFail('invalid_request');
+      let id;
+      do { id = 'ov_' + woCrypto.randomBytes(6).toString('hex'); } while (ovDoc.items.some(ov => ov.id === id));
+      const ov = {
+        id,
+        title,
+        start_date: startDate,
+        end_date: endDate,
+        days,
+        blocked_window: blockedWindow,
+        suppress_item_ids: suppressItemIds,
+        inject_items: injectItems,
+        enabled,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      woPushOverridesHistory(ovDoc, `add_override:${id}:${title}`, nowIso);
+      ovDoc.items.push(ov);
+      ovDoc.updated_at = nowIso;
+      woSaveOverrides(root, ovDoc);
+      return {action: 'add_override', override: woProjectOverride(ov), recorded: true};
+    }
+
+    if (action === 'update_override') {
+      checkArgs(input, ['action', 'id', 'title', 'start_date', 'end_date', 'days', 'blocked_window', 'suppress_item_ids', 'inject_items', 'enabled'], ['action', 'id']);
+      if (typeof input.id !== 'string' || !WATCHOUT_OVERRIDE_ID_RE.test(input.id)) woFail('invalid_watchout_override_id');
+      const patchKeys = ['title', 'start_date', 'end_date', 'days', 'blocked_window', 'suppress_item_ids', 'inject_items', 'enabled'];
+      if (!patchKeys.some(k => input[k] !== undefined)) woFail('invalid_request');
+      const ovDoc = woLoadOverrides(root);
+      const ov = ovDoc.items.find(item => item.id === input.id);
+      if (!ov) woFail('watchout_override_not_found');
+      const nextTitle = input.title !== undefined ? woCleanText(input.title, 1, 120, 'invalid_watchout_override') : ov.title;
+      const nextStart = input.start_date !== undefined ? input.start_date : ov.start_date;
+      const nextEnd = input.end_date !== undefined ? input.end_date : ov.end_date;
+      if (!watchoutValidDate(nextStart) || !watchoutValidDate(nextEnd) || nextEnd < nextStart) {
+        woFail('invalid_watchout_override_dates');
+      }
+      let nextDays = ov.days;
+      if (input.days !== undefined) {
+        if (input.days === null || (Array.isArray(input.days) && input.days.length === 0)) nextDays = null;
+        else {
+          try { nextDays = woNormalizeDays(input.days); } catch { woFail('invalid_watchout_override'); }
+        }
+      }
+      const nextBlocked = input.blocked_window !== undefined ? woNormalizeBlockedWindow(input.blocked_window) : ov.blocked_window;
+      const nextSuppress = input.suppress_item_ids !== undefined ? woNormalizeSuppressIds(input.suppress_item_ids) : ov.suppress_item_ids;
+      const nextInject = input.inject_items !== undefined ? woNormalizeInjectItems(input.inject_items) : ov.inject_items;
+      if (input.enabled !== undefined && typeof input.enabled !== 'boolean') woFail('invalid_request');
+      const nextEnabled = input.enabled ?? ov.enabled;
+      woPushOverridesHistory(ovDoc, `update_override:${ov.id}:${ov.title}`, nowIso);
+      ov.title = nextTitle;
+      ov.start_date = nextStart;
+      ov.end_date = nextEnd;
+      ov.days = nextDays;
+      ov.blocked_window = nextBlocked;
+      ov.suppress_item_ids = nextSuppress;
+      ov.inject_items = nextInject;
+      ov.enabled = nextEnabled;
+      ov.updated_at = nowIso;
+      ovDoc.updated_at = nowIso;
+      woSaveOverrides(root, ovDoc);
+      return {action: 'update_override', override: woProjectOverride(ov), recorded: true};
+    }
+
+    if (action === 'remove_override') {
+      checkArgs(input, ['action', 'id'], ['action', 'id']);
+      if (typeof input.id !== 'string' || !WATCHOUT_OVERRIDE_ID_RE.test(input.id)) woFail('invalid_watchout_override_id');
+      const ovDoc = woLoadOverrides(root);
+      const idx = ovDoc.items.findIndex(item => item.id === input.id);
+      if (idx < 0) woFail('watchout_override_not_found');
+      woPushOverridesHistory(ovDoc, `remove_override:${ovDoc.items[idx].id}:${ovDoc.items[idx].title}`, nowIso);
+      const [removed] = ovDoc.items.splice(idx, 1);
+      ovDoc.updated_at = nowIso;
+      woSaveOverrides(root, ovDoc);
+      return {action: 'remove_override', removed: woProjectOverride(removed), recorded: true};
+    }
+
+    if (action === 'swap_today') {
+      checkArgs(input, ['action', 'date', 'title', 'skip_item_ids', 'skip_query', 'add_item'], ['action']);
+      const hasSkipIds = Array.isArray(input.skip_item_ids) && input.skip_item_ids.length > 0;
+      const hasSkipQuery = input.skip_query !== undefined;
+      const hasAddItem = input.add_item !== undefined;
+      if (!hasSkipIds && !hasSkipQuery && !hasAddItem) woFail('invalid_request');
+      const outline = woLoadOutline(root);
+      const state = woLoadState(root);
+      const day = woLoadDay(root, date);
+      const ovDoc = woLoadOverrides(root);
+      const projected = woProjectOutline(outline, day, {date, today, nowMs: t, state, overrides: ovDoc.items});
+      const toSkip = [];
+      if (hasSkipIds) {
+        const ids = woNormalizeSuppressIds(input.skip_item_ids);
+        for (const id of ids) {
+          const found = projected.find(i => i.id === id);
+          if (!found) woFail('watchout_item_not_found');
+          if (!toSkip.some(x => x.id === found.id)) toSkip.push(found);
+        }
+      }
+      if (hasSkipQuery) {
+        const needle = woCleanText(input.skip_query, 1, 160, 'invalid_watchout_query').toLowerCase();
+        const matches = projected.filter(i => i.title.toLowerCase().includes(needle));
+        if (matches.length === 0) woFail('watchout_item_not_found');
+        const activeMatches = matches.filter(i => i.status !== 'done' && i.status !== 'skipped');
+        const chosen = activeMatches.length > 0 ? activeMatches : matches;
+        for (const item of chosen) {
+          if (!toSkip.some(x => x.id === item.id)) toSkip.push(item);
+        }
+      }
+      const skippedItems = [];
+      if (toSkip.length > 0) {
+        woPushDayHistory(day, `swap_today:skip:${toSkip.map(i => i.id).join(',')}`, nowIso);
+        for (const item of toSkip) {
+          const prev = day.outline_status[item.id];
+          day.outline_status[item.id] = {
+            status: 'skipped',
+            updated_at: nowIso,
+            snooze_until: null,
+            note: prev?.note ?? '今日临时调整跳过',
+          };
+          skippedItems.push({id: item.id, title: item.title, status: 'skipped'});
+        }
+        woSaveDay(root, day);
+      }
+      let createdOverride = null;
+      let addedItem = null;
+      if (hasAddItem) {
+        if (ovDoc.items.length >= WATCHOUT_LIMITS.overrides) woFail('watchout_overrides_full');
+        addedItem = woNormalizeInjectItem(input.add_item);
+        const ovTitle = input.title !== undefined
+          ? woCleanText(input.title, 1, 120, 'invalid_watchout_override')
+          : `今日临时调整：${woClip(addedItem.title, 40)}`;
+        let id;
+        do { id = 'ov_' + woCrypto.randomBytes(6).toString('hex'); } while (ovDoc.items.some(ov => ov.id === id));
+        const ov = {
+          id,
+          title: ovTitle,
+          start_date: date,
+          end_date: date,
+          days: null,
+          blocked_window: null,
+          suppress_item_ids: [],
+          inject_items: [addedItem],
+          enabled: true,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        woPushOverridesHistory(ovDoc, `swap_today:${id}:${addedItem.title}`, nowIso);
+        ovDoc.items.push(ov);
+        ovDoc.updated_at = nowIso;
+        woSaveOverrides(root, ovDoc);
+        createdOverride = woProjectOverride(ov);
+      }
+      return {
+        action: 'swap_today',
+        date,
+        skipped_items: skippedItems,
+        added_item: addedItem,
+        override: createdOverride,
+        recorded: true,
+      };
+    }
+
+    if (action === 'undo_override') {
+      checkArgs(input, ['action'], ['action']);
+      const ovDoc = woLoadOverrides(root);
+      if (!ovDoc.history.length) woFail('watchout_nothing_to_undo');
+      const snap = ovDoc.history.pop();
+      ovDoc.items = snap.items;
+      ovDoc.updated_at = nowIso;
+      woSaveOverrides(root, ovDoc);
+      return {action: 'undo_override', undone: snap.summary ?? '上一次排程覆写', total: ovDoc.items.length, recorded: true};
+    }
+
+    if (action === 'pt_list') {
+      checkArgs(input, ['action'], ['action']);
+      const doc = woLoadPtLedger(root);
+      return {action: 'pt_list', pt_summary: woProjectPtSummary(doc), sessions: doc.sessions.map(s => ({...s}))};
+    }
+
+    if (action === 'pt_undo') {
+      checkArgs(input, ['action'], ['action']);
+      const doc = woLoadPtLedger(root);
+      if (!doc.history.length) woFail('watchout_nothing_to_undo');
+      const snap = doc.history.pop();
+      doc.configured = Boolean(snap.configured);
+      doc.config = snap.config;
+      doc.sessions = snap.sessions;
+      doc.updated_at = nowIso;
+      woSavePtLedger(root, doc);
+      return {action: 'pt_undo', undone: snap.summary ?? '上一次私教记录变更', pt_summary: woProjectPtSummary(doc), recorded: true};
+    }
+
+    if (action === 'pt_configure') {
+      checkArgs(input, ['action', 'package_name', 'total_sessions', 'total_cost_cny', 'cycle_note'], ['action']);
+      if (input.package_name === undefined && input.total_sessions === undefined
+        && input.total_cost_cny === undefined && input.cycle_note === undefined) {
+        woFail('invalid_request');
+      }
+      const doc = woLoadPtLedger(root);
+      const nextCfg = {...doc.config};
+      if (input.package_name !== undefined) nextCfg.package_name = woCleanText(input.package_name, 1, 80, 'invalid_watchout_pt_config');
+      if (input.total_sessions !== undefined) {
+        if (!Number.isSafeInteger(input.total_sessions) || input.total_sessions < 1 || input.total_sessions > 200) {
+          woFail('invalid_watchout_pt_config');
+        }
+        nextCfg.total_sessions = input.total_sessions;
+      }
+      if (input.total_cost_cny !== undefined) {
+        if (typeof input.total_cost_cny !== 'number' || !Number.isFinite(input.total_cost_cny) || input.total_cost_cny < 0 || input.total_cost_cny > 1000000) {
+          woFail('invalid_watchout_pt_config');
+        }
+        nextCfg.total_cost_cny = woRound2(input.total_cost_cny);
+      }
+      if (input.cycle_note !== undefined) {
+        nextCfg.cycle_note = woOptionalText(input.cycle_note, 160, 'invalid_watchout_pt_config') ?? '';
+      }
+      woPushPtHistory(doc, 'pt_configure', nowIso);
+      doc.config = nextCfg;
+      doc.configured = true;
+      doc.updated_at = nowIso;
+      woSavePtLedger(root, doc);
+      return {action: 'pt_configure', pt_summary: woProjectPtSummary(doc), recorded: true};
+    }
+
+    if (action === 'pt_log') {
+      checkArgs(input, ['action', 'date', 'session_number', 'session_type', 'coach_focus', 'movements', 'feeling', 'pain_score', 'homework'], ['action', 'coach_focus']);
+      const doc = woLoadPtLedger(root);
+      if (doc.sessions.length >= WATCHOUT_LIMITS.ptSessions) woFail('watchout_pt_full');
+      const coachFocus = woCleanText(input.coach_focus, 1, 300, 'invalid_watchout_pt_session');
+      const sessionType = input.session_type ?? 'rehab_correction';
+      if (!WATCHOUT_PT_TYPES.includes(sessionType)) woFail('invalid_watchout_pt_session');
+      const sessionNumber = input.session_number ?? (doc.sessions.length + 1);
+      if (!Number.isSafeInteger(sessionNumber) || sessionNumber < 1 || sessionNumber > 200) woFail('invalid_watchout_pt_session');
+      const movements = woOptionalText(input.movements, 600, 'invalid_watchout_pt_session') ?? null;
+      const feeling = woOptionalText(input.feeling, 600, 'invalid_watchout_pt_session') ?? null;
+      let painScore = null;
+      if (input.pain_score !== undefined) {
+        if (typeof input.pain_score !== 'number' || !Number.isFinite(input.pain_score) || input.pain_score < 0 || input.pain_score > 10) {
+          woFail('invalid_watchout_pt_session');
+        }
+        painScore = woRound1(input.pain_score);
+      }
+      const homework = woOptionalText(input.homework, 400, 'invalid_watchout_pt_session') ?? null;
+      let id;
+      do { id = 'pt_' + woCrypto.randomBytes(6).toString('hex'); } while (doc.sessions.some(s => s.id === id));
+      const session = {
+        id,
+        date,
+        session_number: sessionNumber,
+        session_type: sessionType,
+        coach_focus: coachFocus,
+        movements,
+        feeling,
+        pain_score: painScore,
+        homework,
+        recorded_at: nowIso,
+      };
+      woPushPtHistory(doc, `pt_log:#${sessionNumber}:${sessionType}`, nowIso);
+      doc.sessions.push(session);
+      doc.configured = true;
+      doc.updated_at = nowIso;
+      woSavePtLedger(root, doc);
+      const ptSummary = woProjectPtSummary(doc);
+      return {
+        action: 'pt_log',
+        session: {...session},
+        pt_summary: ptSummary,
+        diary_markdown: woFormatPtDiaryMarkdown(session, doc.config.total_sessions),
+        recorded: true,
+      };
+    }
+
+    if (action === 'pt_update_latest') {
+      checkArgs(input, ['action', 'date', 'session_number', 'session_type', 'coach_focus', 'movements', 'feeling', 'pain_score', 'homework'], ['action']);
+      const patchKeys = ['date', 'session_number', 'session_type', 'coach_focus', 'movements', 'feeling', 'pain_score', 'homework'];
+      if (!patchKeys.some(k => input[k] !== undefined)) woFail('invalid_request');
+      const doc = woLoadPtLedger(root);
+      if (!doc.sessions.length) woFail('watchout_pt_not_found');
+      const session = doc.sessions.at(-1);
+      const nextDate = input.date !== undefined ? input.date : session.date;
+      if (!watchoutValidDate(nextDate)) woFail('invalid_watchout_date');
+      let nextNum = session.session_number;
+      if (input.session_number !== undefined) {
+        if (!Number.isSafeInteger(input.session_number) || input.session_number < 1 || input.session_number > 200) {
+          woFail('invalid_watchout_pt_session');
+        }
+        nextNum = input.session_number;
+      }
+      const nextType = input.session_type ?? session.session_type;
+      if (!WATCHOUT_PT_TYPES.includes(nextType)) woFail('invalid_watchout_pt_session');
+      const nextFocus = input.coach_focus !== undefined ? woCleanText(input.coach_focus, 1, 300, 'invalid_watchout_pt_session') : session.coach_focus;
+      const nextMovements = input.movements !== undefined
+        ? (input.movements === '' ? null : woOptionalText(input.movements, 600, 'invalid_watchout_pt_session'))
+        : session.movements;
+      const nextFeeling = input.feeling !== undefined
+        ? (input.feeling === '' ? null : woOptionalText(input.feeling, 600, 'invalid_watchout_pt_session'))
+        : session.feeling;
+      let nextPain = session.pain_score;
+      if (input.pain_score !== undefined) {
+        if (typeof input.pain_score !== 'number' || !Number.isFinite(input.pain_score) || input.pain_score < 0 || input.pain_score > 10) {
+          woFail('invalid_watchout_pt_session');
+        }
+        nextPain = woRound1(input.pain_score);
+      }
+      const nextHomework = input.homework !== undefined
+        ? (input.homework === '' ? null : woOptionalText(input.homework, 400, 'invalid_watchout_pt_session'))
+        : session.homework;
+      woPushPtHistory(doc, `pt_update_latest:${session.id}`, nowIso);
+      session.date = nextDate;
+      session.session_number = nextNum;
+      session.session_type = nextType;
+      session.coach_focus = nextFocus;
+      session.movements = nextMovements;
+      session.feeling = nextFeeling;
+      session.pain_score = nextPain;
+      session.homework = nextHomework;
+      doc.updated_at = nowIso;
+      woSavePtLedger(root, doc);
+      const ptSummary = woProjectPtSummary(doc);
+      return {
+        action: 'pt_update_latest',
+        session: {...session},
+        pt_summary: ptSummary,
+        diary_markdown: woFormatPtDiaryMarkdown(session, doc.config.total_sessions),
+        recorded: true,
+      };
+    }
+
+    // action === 'pt_delete'
+    checkArgs(input, ['action', 'id'], ['action', 'id']);
+    if (typeof input.id !== 'string' || !WATCHOUT_PT_ID_RE.test(input.id)) woFail('invalid_watchout_pt_id');
+    const doc = woLoadPtLedger(root);
+    const idx = doc.sessions.findIndex(s => s.id === input.id);
+    if (idx < 0) woFail('watchout_pt_not_found');
+    woPushPtHistory(doc, `pt_delete:${doc.sessions[idx].id}`, nowIso);
+    const [removed] = doc.sessions.splice(idx, 1);
+    doc.updated_at = nowIso;
+    woSavePtLedger(root, doc);
+    return {action: 'pt_delete', removed: {...removed}, pt_summary: woProjectPtSummary(doc), recorded: true};
+  }
+
+  function weightTrend(rawInput = {}) {
+    const input = stripUnusedEmpty(rawInput, ['days', 'date']);
+    checkArgs(input, ['days', 'date']);
+    const t = now(), today = watchoutDayOf(t);
+    if (input.date !== undefined && !watchoutValidDate(input.date)) woFail('invalid_weight_date');
+    const days = input.days ?? 30;
+    if (!Number.isSafeInteger(days) || days < 1 || days > 365) woFail('invalid_weight_days');
+    const targetDate = input.date ?? today;
+    const doc = woLoadWeight(root);
+    return woBuildWeightTrend(doc, targetDate, days);
+  }
+
+  function weightLog(rawInput = {}) {
+    if (!woObject(rawInput)) woFail('invalid_request');
+    const allWeightKeys = ['action', 'weight_kg', 'date', 'timing', 'body_fat_pct', 'note', 'id', 'days'];
+    const keepForUpdate = rawInput.action === 'update_latest' ? ['note'] : [];
+    const input = stripUnusedEmpty(rawInput, allWeightKeys, keepForUpdate);
+    checkArgs(input, allWeightKeys);
+    const action = input.action ?? 'log';
+    if (!WATCHOUT_WEIGHT_ACTIONS.includes(action)) woFail('invalid_weight_action');
+    const t = now(), nowIso = woIsoLocal(t), today = watchoutDayOf(t);
+    if (input.date !== undefined && !watchoutValidDate(input.date)) woFail('invalid_weight_date');
+    const date = input.date ?? today;
+    const doc = woLoadWeight(root);
+
+    if (action === 'list') {
+      checkArgs(input, ['action', 'date', 'days']);
+      const days = input.days ?? 30;
+      if (!Number.isSafeInteger(days) || days < 1 || days > 365) woFail('invalid_weight_days');
+      return {action: 'list', ...woBuildWeightTrend(doc, date, days)};
+    }
+
+    if (action === 'undo_last') {
+      checkArgs(input, ['action']);
+      if (!doc.history.length) woFail('weight_nothing_to_undo');
+      const snap = doc.history.pop();
+      doc.entries = snap.entries;
+      doc.updated_at = nowIso;
+      woSaveWeight(root, doc);
+      return {action: 'undo_last', undone: snap.summary ?? '上一条体重变更', summary: woBuildWeightSummary(doc, today), recorded: true};
+    }
+
+    const validateWeightKg = val => {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 20 || val > 300) woFail('invalid_weight_kg');
+      return woRound2(val);
+    };
+    const validateBodyFat = val => {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 3 || val > 70) woFail('invalid_body_fat_pct');
+      return woRound1(val);
+    };
+    const findLatestIdx = filterDate => {
+      if (filterDate === undefined) return doc.entries.length - 1;
+      for (let i = doc.entries.length - 1; i >= 0; i--) {
+        if (doc.entries[i].date === filterDate) return i;
+      }
+      return -1;
+    };
+
+    if (action === 'log') {
+      checkArgs(input, ['action', 'weight_kg', 'date', 'timing', 'body_fat_pct', 'note'], ['weight_kg']);
+      if (doc.entries.length >= WATCHOUT_LIMITS.weightEntries) woFail('weight_ledger_full');
+      const weightKg = validateWeightKg(input.weight_kg);
+      const timing = input.timing ?? 'morning';
+      if (!WATCHOUT_WEIGHT_TIMINGS.includes(timing)) woFail('invalid_weight_timing');
+      const bodyFatPct = input.body_fat_pct !== undefined ? validateBodyFat(input.body_fat_pct) : null;
+      const note = woOptionalText(input.note, 160, 'invalid_weight_note') ?? null;
+      let id;
+      do { id = 'wt_' + woCrypto.randomBytes(6).toString('hex'); } while (doc.entries.some(e => e.id === id));
+      const entry = {
+        id,
+        date,
+        recorded_at: nowIso,
+        weight_kg: weightKg,
+        timing,
+        body_fat_pct: bodyFatPct,
+        note,
+      };
+      woPushWeightHistory(doc, `log:${date}:${weightKg}`, nowIso);
+      doc.entries.push(entry);
+      doc.updated_at = nowIso;
+      woSaveWeight(root, doc);
+      return {action: 'log', entry: {...entry}, summary: woBuildWeightSummary(doc, today), recorded: true};
+    }
+
+    if (action === 'update_latest') {
+      checkArgs(input, ['action', 'weight_kg', 'date', 'timing', 'body_fat_pct', 'note']);
+      if (input.weight_kg === undefined && input.timing === undefined && input.body_fat_pct === undefined && input.note === undefined) {
+        woFail('invalid_request');
+      }
+      const idx = findLatestIdx(input.date);
+      if (idx < 0) woFail('weight_entry_not_found');
+      const entry = doc.entries[idx];
+      const nextKg = input.weight_kg !== undefined ? validateWeightKg(input.weight_kg) : entry.weight_kg;
+      const nextTiming = input.timing ?? entry.timing;
+      if (!WATCHOUT_WEIGHT_TIMINGS.includes(nextTiming)) woFail('invalid_weight_timing');
+      const nextBodyFat = input.body_fat_pct !== undefined ? validateBodyFat(input.body_fat_pct) : entry.body_fat_pct;
+      const nextNote = input.note !== undefined
+        ? (input.note === '' ? null : woOptionalText(input.note, 160, 'invalid_weight_note'))
+        : entry.note;
+      woPushWeightHistory(doc, `update_latest:${entry.id}:${entry.weight_kg}->${nextKg}`, nowIso);
+      entry.weight_kg = nextKg;
+      entry.timing = nextTiming;
+      entry.body_fat_pct = nextBodyFat;
+      entry.note = nextNote;
+      doc.updated_at = nowIso;
+      woSaveWeight(root, doc);
+      return {action: 'update_latest', entry: {...entry}, summary: woBuildWeightSummary(doc, today), recorded: true};
+    }
+
+    if (action === 'void_latest') {
+      checkArgs(input, ['action', 'date']);
+      const idx = findLatestIdx(input.date);
+      if (idx < 0) woFail('weight_entry_not_found');
+      woPushWeightHistory(doc, `void_latest:${doc.entries[idx].id}:${doc.entries[idx].weight_kg}`, nowIso);
+      const [removed] = doc.entries.splice(idx, 1);
+      doc.updated_at = nowIso;
+      woSaveWeight(root, doc);
+      return {action: 'void_latest', entry: {...removed}, summary: woBuildWeightSummary(doc, today), recorded: true};
+    }
+
+    // action === 'delete'
+    checkArgs(input, ['action', 'id'], ['id']);
+    if (typeof input.id !== 'string' || !WATCHOUT_WEIGHT_ID_RE.test(input.id)) woFail('invalid_weight_id');
+    const idx = doc.entries.findIndex(e => e.id === input.id);
+    if (idx < 0) woFail('weight_entry_not_found');
+    woPushWeightHistory(doc, `delete:${doc.entries[idx].id}:${doc.entries[idx].weight_kg}`, nowIso);
+    const [removed] = doc.entries.splice(idx, 1);
+    doc.updated_at = nowIso;
+    woSaveWeight(root, doc);
+    return {action: 'delete', entry: {...removed}, summary: woBuildWeightSummary(doc, today), recorded: true};
+  }
+
   function contextBlock({frontend = null} = {}) {
     const t = now(), today = watchoutDayOf(t);
     const outline = woLoadOutline(root);
     const state = woLoadState(root);
     const day = woLoadDay(root, today);
     const mode = woProjectMode(day.mode, t);
+    const overridesDoc = woLoadOverrides(root);
     const consumedBrief = woConsumeCallBrief(root, frontend, t);
-    const dueOutline = woProjectOutline(outline, day, {date: today, today, nowMs: t, state})
+    const dueOutline = woProjectOutline(outline, day, {date: today, today, nowMs: t, state, overrides: overridesDoc.items})
       .filter(i => i.due_state === 'due' || i.due_state === 'overdue')
       .sort((a, b) => WATCHOUT_TIER_RANK[a.tier] - WATCHOUT_TIER_RANK[b.tier] || (a.due_state === 'overdue' ? -1 : 1));
     const pendingItems = woProjectItems(day.items, t)
@@ -2525,6 +4220,7 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
       .sort((a, b) => WATCHOUT_TIER_RANK[a.tier] - WATCHOUT_TIER_RANK[b.tier]);
     const activeLessons = woLoadLessons(root).items.filter(ls => ls.enabled);
     const metricAlerts = woComputeWeeklyMetrics(root, outline, today, day).alerts;
+    const weightSummary = woBuildWeightSummary(woLoadWeight(root), today);
     const workout = woLoadWorkout(root);
     const activeWorkout = workout && workout.date === today && workout.status === 'active' ? woProjectWorkout(workout) : null;
 
@@ -2561,6 +4257,16 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
         + (activeLessons.length > 4 ? ` 等${activeLessons.length}条` : '');
       lines.push('情境教训：' + woClip(text, 100));
     }
+    if (weightSummary.latest_kg !== null) {
+      const parts = [];
+      if (weightSummary.delta_vs_prev_kg !== null) {
+        parts.push(`较前${weightSummary.delta_vs_prev_kg >= 0 ? '+' : ''}${weightSummary.delta_vs_prev_kg}`);
+      }
+      if (weightSummary.avg_7d_kg !== null) parts.push(`7日均${weightSummary.avg_7d_kg}`);
+      const weightLine = `体重：${weightSummary.latest_kg}kg` + (parts.length ? `（${parts.join('，')}）` : '');
+      const used = lines.length ? [...lines.join('\n')].length + 1 : 0;
+      if (used + [...weightLine].length <= WATCHOUT_LIMITS.contextChars) lines.push(weightLine);
+    }
     if (!lines.length) lines.push('今日主线正常，暂无到点事项或待跟进。');
 
     return {
@@ -2589,7 +4295,8 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     if (mode.current !== 'normal') return null;
     const outline = woLoadOutline(root);
     const state = woLoadState(root);
-    const dueAbOutline = woProjectOutline(outline, day, {date: today, today, nowMs: t, state})
+    const overridesDoc = woLoadOverrides(root);
+    const dueAbOutline = woProjectOutline(outline, day, {date: today, today, nowMs: t, state, overrides: overridesDoc.items})
       .filter(i => (i.tier === 'A' || i.tier === 'B') && (i.due_state === 'due' || i.due_state === 'overdue'));
     const dueTemp = woProjectItems(day.items, t)
       .filter(i => i.status === 'pending' && (i.due_state === 'due' || i.due_state === 'overdue'));
@@ -2608,6 +4315,9 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
     watchout_today: wrap(input => watchoutToday(input, null)),
     watchout_item: wrap(watchoutItem),
     watchout_lesson: wrap(watchoutLesson),
+    watchout_plan: wrap(watchoutPlan),
+    weight_trend: wrap(weightTrend),
+    weight_log: wrap(weightLog),
   };
   const tools = WATCHOUT_TOOLS.map(tool => ({...tool}));
   function forFrontend(frontend) {
@@ -2618,6 +4328,9 @@ export function createWatchoutTools({stateDir, now = () => Date.now(), mapError 
         watchout_today: wrap(input => watchoutToday(input, frontend)),
         watchout_item: handlers.watchout_item,
         watchout_lesson: handlers.watchout_lesson,
+        watchout_plan: handlers.watchout_plan,
+        weight_trend: handlers.weight_trend,
+        weight_log: handlers.weight_log,
       },
     };
   }

@@ -10,6 +10,8 @@ const iMcpWriteTools = <String>{
   'life_profile',
   'watchout_item',
   'watchout_lesson',
+  'watchout_plan',
+  'weight_log',
 };
 
 const _notConnectedMessage = '还没连接 i MCP，请到设置里连接';
@@ -52,7 +54,9 @@ Tool buildIMcpActionTool({IMcpQueryService? service}) {
 - life_todo：查看、新增（add）、修改（edit）、完成（done）、放弃（drop）、重开（reopen）或撤回上一步（undo_last）日摘要待办。
 - life_profile：维护长期档案（get/set/pin/remove）。
 - watchout_item：记录今日起床锚点（wake）、一日大纲打卡/推迟/重开/跳过（done/snooze/reopen/skip）、记录每日追踪指标数值或累加次数（log_metric）、手动升降训练阶段档位（set_stage）、临时待跟进事项新增/修改/删除/撤回上一步（add/update/delete/undo_last）、安静模式切换（set_mode），以及动态训练单状态机——workout_start（开练前将确认的当次训练单落盘，含 title/focus_note/workout_steps/outline_item_id）、workout_advance（每做完一组推进指针，全部完成自动打卡关联大纲项）、workout_adjust（中途换退阶动作或加动作）、workout_undo、workout_end。
-- watchout_lesson：情境教训与避雷/复购经验的新增/修改/删除/撤回（add/update/delete/undo_last）与通话简报设置。add 必须同时传 trigger（触发情境，如"点这家外卖""逛淘宝"）和 advice（教训/建议正文，如"奶油不腻下次还能点"）两个字段，缺任一都会报 invalid_request；正文一律放 advice，不要用 content/text/title/lesson_text 等字段名。可选 category（reminder 情境/定时提醒、food_blacklist 外卖餐饮避雷黑榜、food_whitelist 好吃复购红榜、experience 生活经验）、app_names（直接传 ["淘宝"]、["美团","饿了么"] 等中文名即可自动绑定 Android 包名）、time+days（设每日/工作日定时提醒）。update/delete 传 id，撤回用 undo_last。
+- watchout_lesson：情境教训与避雷/复购经验的新增/修改/删除/撤回（add/update/delete/undo_last）与通话简报设置。add 必须同时传 trigger（触发情境，如"点这家外卖""逛淘宝"）和 advice（教训/建议正文，如"奶油不腻下次还能点"）两个字段，缺任一都会报 invalid_request；正文一律放 advice，不要用 content/text/title/lesson_text 等字段名。可选 category（reminder 情境/定时提醒、food_blacklist 外卖餐饮避雷黑榜、food_whitelist 好吃复购红榜、experience 生活经验）、app_names（直接传 ["淘宝"]、["美团","饿了么"] 等中文名即可自动绑定 Android 包名）、time+days（设每日/工作日定时提醒）、linked_event + lead_minutes（如关联 "游泳" 在开始前 [60, 30, 10] 分钟提醒装包清点泳衣泳镜防水耳机护手霜等装备，当日不游自动不响）。update/delete 传 id，撤回用 undo_last。
+- watchout_plan：三层灵活调整康复训练底稿与日程 + 16 节康复私教课台账：① 修订长期康复计划 plan.md（update_plan/undo_plan）或基础大纲节点与锚点（upsert_outline_item/remove_outline_item/update_anchors）；② 新增/管理带起止日期的短期阶段性排期覆盖（add_override/remove_override，如“近两月工作日 10:00-21:00 实习无法训练”、“近一月周三周五晚 20:30-22:30 兼职排课”到期自动失效）；③ 当日临时换项（swap_today，如“今天不想去游泳换成居家拉伸”或“明早 8:30 加一次游泳”）；④ 记录康复私教课过程与感受（pt_log / pt_update_latest / pt_list，自动统计 N/16 节进度并生成 diary_markdown）。
+- weight_log：记录今日体重（action: "log"，传 weight_kg）、修改上一笔（update_latest）、删除/撤回上一笔（void_latest / undo_last）。
 
 若用户说记错了、改一下或撤回刚才那条，优先使用对应工具的修改/作废/undo_last 动作，不要重复新增。''',
     parameters: {

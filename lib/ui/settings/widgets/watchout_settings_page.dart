@@ -206,6 +206,11 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
             SizedBox(height: tokens.space12),
             _buildActiveWorkoutCard(tokens, snapshot.activeWorkout!),
           ],
+          if (snapshot.ptSummary != null ||
+              snapshot.activeOverrides.isNotEmpty) ...[
+            SizedBox(height: tokens.space12),
+            _buildRehabAndScheduleCard(tokens, snapshot),
+          ],
           SizedBox(height: tokens.space12),
           _buildPlaceModeCard(tokens, snapshot),
           SizedBox(height: tokens.space12),
@@ -487,6 +492,171 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
           ],
         ),
       ),
+    );
+  }
+
+  String _formatPtTypeLabel(String? raw) {
+    return switch (raw) {
+      'rehab_correction' => '康复矫正',
+      'core_training' => '核心训练',
+      'other' => '综合训练',
+      _ => raw ?? '',
+    };
+  }
+
+  Widget _buildRehabAndScheduleCard(
+    SpringRainUiTokens tokens,
+    WatchoutDashboardSnapshot snapshot,
+  ) {
+    final pt = snapshot.ptSummary;
+    final overrides = snapshot.activeOverrides;
+
+    return _SectionCard(
+      cardKey: const ValueKey('watchout_rehab_schedule_card'),
+      tokens: tokens,
+      children: [
+        _CardHeader(
+          title: '康复私教 & 阶段排期',
+          tokens: tokens,
+          trailing: pt != null && pt.totalSessions > 0
+              ? Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: tokens.space8,
+                    vertical: tokens.space2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.accentSoft,
+                    borderRadius: BorderRadius.circular(tokens.radiusPill),
+                  ),
+                  child: Text(
+                    '已上 ${pt.completedSessions}/${pt.totalSessions} 节',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: tokens.accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                )
+              : null,
+        ),
+        if (pt != null) ...[
+          SizedBox(height: tokens.space12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(tokens.radiusPill),
+            child: LinearProgressIndicator(
+              minHeight: 6,
+              value: pt.totalSessions > 0
+                  ? (pt.completedSessions / pt.totalSessions).clamp(0.0, 1.0)
+                  : 0.0,
+              backgroundColor: tokens.surfaceMuted,
+              valueColor: AlwaysStoppedAnimation<Color>(tokens.accent),
+            ),
+          ),
+          SizedBox(height: tokens.space8),
+          Wrap(
+            spacing: tokens.space8,
+            runSpacing: tokens.space4,
+            children: [
+              Text(
+                '${pt.packageName ?? '康复私教'} · 剩余 ${pt.remainingSessions} 节',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: tokens.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              if (pt.nextSuggestedType != null &&
+                  pt.nextSuggestedType!.trim().isNotEmpty)
+                Text(
+                  '下次建议：${_formatPtTypeLabel(pt.nextSuggestedType)}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: tokens.accent,
+                      ),
+                ),
+            ],
+          ),
+          if (pt.latestSessionFocus != null &&
+              pt.latestSessionFocus!.trim().isNotEmpty) ...[
+            SizedBox(height: tokens.space6),
+            Text(
+              '上次重点${pt.latestSessionDate != null ? '（${pt.latestSessionDate}）' : ''}：${pt.latestSessionFocus}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+            ),
+          ],
+          if (pt.latestHomework != null &&
+              pt.latestHomework!.trim().isNotEmpty) ...[
+            SizedBox(height: tokens.space4),
+            Text(
+              '课后作业：${pt.latestHomework}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+            ),
+          ],
+        ],
+        if (pt != null && overrides.isNotEmpty) ...[
+          SizedBox(height: tokens.space12),
+          const Divider(height: 1),
+        ],
+        if (overrides.isNotEmpty) ...[
+          SizedBox(height: tokens.space12),
+          Text(
+            '今日生效的短期阶段排期（随时可对林埃口头调整）',
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+          ),
+          SizedBox(height: tokens.space8),
+          for (var i = 0; i < overrides.length; i++) ...[
+            if (i > 0) SizedBox(height: tokens.space6),
+            Container(
+              width: double.infinity,
+              padding: EdgeInsets.symmetric(
+                horizontal: tokens.space12,
+                vertical: tokens.space8,
+              ),
+              decoration: BoxDecoration(
+                color: tokens.surfaceMuted,
+                borderRadius: BorderRadius.circular(tokens.radius10),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.event_repeat_rounded,
+                    size: 16,
+                    color: tokens.accent,
+                  ),
+                  SizedBox(width: tokens.space8),
+                  Expanded(
+                    child: Text(
+                      overrides[i].title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: tokens.textPrimary,
+                          ),
+                    ),
+                  ),
+                  if (overrides[i].endDate != null &&
+                      overrides[i].endDate!.isNotEmpty) ...[
+                    SizedBox(width: tokens.space8),
+                    Text(
+                      '至 ${overrides[i].endDate}',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: tokens.textSecondary,
+                          ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ],
     );
   }
 
@@ -920,17 +1090,25 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
   }
 
   Widget _buildLessonRow(SpringRainUiTokens tokens, WatchoutLesson lesson) {
-    final (Color tagFg, Color tagBg) = switch (lesson.category) {
-      'food_blacklist' => (tokens.error, tokens.errorSoft),
-      'food_whitelist' => (tokens.success, tokens.successSoft),
-      'experience' => (tokens.info, tokens.infoSoft),
-      _ => (lesson.time != null && lesson.time!.isNotEmpty)
-          ? (tokens.warning, tokens.warningSoft)
-          : (tokens.accent, tokens.accentSoft),
-    };
+    final (Color tagFg, Color tagBg) =
+        (lesson.linkedEvent != null && lesson.linkedEvent!.isNotEmpty)
+            ? (tokens.info, tokens.infoSoft)
+            : switch (lesson.category) {
+                'food_blacklist' => (tokens.error, tokens.errorSoft),
+                'food_whitelist' => (tokens.success, tokens.successSoft),
+                'experience' => (tokens.info, tokens.infoSoft),
+                _ => (lesson.time != null && lesson.time!.isNotEmpty)
+                    ? (tokens.warning, tokens.warningSoft)
+                    : (tokens.accent, tokens.accentSoft),
+              };
     final appLabels = lesson.friendlyAppLabels;
     final scheduledTime = lesson.resolvedTime ?? lesson.time;
     final hasTime = scheduledTime != null && scheduledTime.trim().isNotEmpty;
+    final linkedEvent = lesson.linkedEvent?.trim();
+    final hasLinkedEvent = linkedEvent != null && linkedEvent.isNotEmpty;
+    final matchedEventTime = lesson.matchedEventTime?.trim();
+    final hasMatchedEventTime =
+        matchedEventTime != null && matchedEventTime.isNotEmpty;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -961,6 +1139,21 @@ class _WatchoutSettingsPageState extends State<WatchoutSettingsPage>
                           ),
                     ),
                   ),
+                  if (hasLinkedEvent) ...[
+                    _LessonMetaChip(
+                      icon: Icons.event_available_rounded,
+                      label: lesson.leadMinutes.isNotEmpty
+                          ? '关联：$linkedEvent（提前 ${lesson.leadMinutes.join("/")} 分钟）'
+                          : '关联：$linkedEvent',
+                      tokens: tokens,
+                    ),
+                    if (hasMatchedEventTime)
+                      _LessonMetaChip(
+                        icon: Icons.alarm_rounded,
+                        label: '今日 $matchedEventTime 生效',
+                        tokens: tokens,
+                      ),
+                  ],
                   if (hasTime)
                     _LessonMetaChip(
                       icon: Icons.schedule_rounded,
@@ -1194,11 +1387,13 @@ class _LessonMetaChip extends StatelessWidget {
         children: [
           Icon(icon, size: 12, color: tokens.textSecondary),
           SizedBox(width: tokens.space4),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: tokens.textSecondary,
-                ),
+          Flexible(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+            ),
           ),
         ],
       ),

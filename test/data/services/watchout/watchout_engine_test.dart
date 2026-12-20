@@ -1695,4 +1695,277 @@ void main() {
       expect(await service.deleteLesson('ls_init_1'), isFalse);
     });
   });
+
+  group('Watchout M2.6 models & event-linked pre-departure packing reminders', () {
+    test('parses lesson lead times, ptSummary, activeOverrides, weightSummary & round-trips JSON', () {
+      final snapshot = WatchoutTodaySnapshot.fromJson({
+        'date': '2026-12-20',
+        'mode': {'current': 'normal'},
+        'pt_summary': {
+          'configured': true,
+          'package_name': '康复私教 16 节',
+          'total_sessions': 16,
+          'completed_sessions': 5,
+          'remaining_sessions': 11,
+          'cost_per_session_cny': 350.5,
+          'cycle_note': '每周 1-2 次',
+          'next_suggested_type': '肩颈与核心稳定',
+          'latest_session_focus': '胸椎伸展与下斜方激活',
+          'latest_session_date': '2026-12-18',
+        },
+        'active_overrides': [
+          {
+            'id': 'ov_intern',
+            'title': '工作日实习无法训练',
+            'start_date': '2026-12-01',
+            'end_date': '2027-01-31',
+            'days': ['mon', 'tue', 'wed', 'thu', 'fri'],
+          },
+        ],
+        'weight_summary': {
+          'today_kg': 54.2,
+          'latest_kg': 54.2,
+          'latest_date': '2026-12-20',
+          'delta_vs_prev_kg': -0.3,
+          'avg_7d_kg': 54.5,
+        },
+        'active_lessons': [
+          {
+            'id': 'ls_swim',
+            'trigger': '游泳装包检查',
+            'advice': '带好泳衣、泳镜、防水耳机和护手霜',
+            'category': 'reminder',
+            'linked_event': '游泳',
+            'lead_minutes': [60, 30, 10],
+            'resolved_lead_times': [
+              {'lead_minutes': 60, 'time': '18:00'},
+              {'lead_minutes': 30, 'time': '18:30'},
+              {'lead_minutes': 10, 'time': '18:50'},
+            ],
+            'matched_event_title': '晚间游泳课',
+            'matched_event_time': '19:00',
+            'applies_today': true,
+            'enabled': true,
+          },
+        ],
+      });
+
+      final pt = snapshot.ptSummary!;
+      expect(pt.packageName, '康复私教 16 节');
+      expect(pt.totalSessions, 16);
+      expect(pt.completedSessions, 5);
+      expect(pt.remainingSessions, 11);
+      expect(pt.costPerSessionCny, 350.5);
+      expect(pt.cycleNote, '每周 1-2 次');
+      expect(pt.nextSuggestedType, '肩颈与核心稳定');
+      expect(pt.latestSessionFocus, '胸椎伸展与下斜方激活');
+      expect(pt.latestSessionDate, '2026-12-18');
+
+      expect(snapshot.activeOverrides, hasLength(1));
+      expect(snapshot.activeOverrides.single.id, 'ov_intern');
+      expect(snapshot.activeOverrides.single.title, '工作日实习无法训练');
+      expect(snapshot.activeOverrides.single.startDate, '2026-12-01');
+      expect(snapshot.activeOverrides.single.endDate, '2027-01-31');
+      expect(
+        snapshot.activeOverrides.single.days,
+        ['mon', 'tue', 'wed', 'thu', 'fri'],
+      );
+
+      final weight = snapshot.weightSummary!;
+      expect(weight.todayKg, 54.2);
+      expect(weight.latestKg, 54.2);
+      expect(weight.latestDate, '2026-12-20');
+      expect(weight.deltaVsPrevKg, -0.3);
+      expect(weight.avg7dKg, 54.5);
+
+      final lesson = snapshot.activeLessons.single;
+      expect(lesson.linkedEvent, '游泳');
+      expect(lesson.categoryLabel, '行前清单（游泳）');
+      expect(lesson.leadMinutes, [60, 30, 10]);
+      expect(lesson.resolvedLeadTimes, hasLength(3));
+      expect(lesson.resolvedLeadTimes.first.leadMinutes, 60);
+      expect(lesson.resolvedLeadTimes.first.time, '18:00');
+      expect(lesson.matchedEventTitle, '晚间游泳课');
+      expect(lesson.matchedEventTime, '19:00');
+
+      // JSON round-trip preserves M2.6 fields
+      final roundTrip = WatchoutTodaySnapshot.fromJson(snapshot.toJson());
+      expect(roundTrip.ptSummary?.completedSessions, 5);
+      expect(roundTrip.activeOverrides.single.id, 'ov_intern');
+      expect(roundTrip.weightSummary?.avg7dKg, 54.5);
+      expect(roundTrip.activeLessons.single.resolvedLeadTimes.last.time, '18:50');
+
+      // Unconfigured pt_summary and empty weight_summary parse to null
+      final emptySnap = WatchoutTodaySnapshot.fromJson({
+        'date': '2026-12-20',
+        'pt_summary': {'configured': false},
+        'weight_summary': <String, dynamic>{},
+      });
+      expect(emptySnap.ptSummary, isNull);
+      expect(emptySnap.weightSummary, isNull);
+      expect(emptySnap.activeOverrides, isEmpty);
+    });
+
+    test('fires T-60m, T-30m, T-10m once each and skips past/done/overdue checkpoints', () {
+      const snap = WatchoutTodaySnapshot(
+        date: '2026-12-20',
+        activeLessons: [
+          WatchoutLessonSnapshot(
+            id: 'ls_swim',
+            trigger: '游泳装包检查',
+            advice: '带好泳衣、泳镜、防水耳机和护手霜',
+            time: '18:00',
+            resolvedTime: '18:00',
+            linkedEvent: '游泳',
+            leadMinutes: [60, 30, 10],
+            resolvedLeadTimes: [
+              WatchoutResolvedLeadTime(leadMinutes: 60, time: '18:00'),
+              WatchoutResolvedLeadTime(leadMinutes: 30, time: '18:30'),
+              WatchoutResolvedLeadTime(leadMinutes: 10, time: '18:50'),
+            ],
+            matchedEventTitle: '游泳',
+            matchedEventTime: '19:00',
+            appliesToday: true,
+            enabled: true,
+          ),
+        ],
+      );
+
+      // Before T-60m -> silent
+      var res = engine.evaluate(
+        state: WatchoutLocalState.initial(),
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 17, 59),
+      );
+      expect(res.requests, isEmpty);
+
+      // At T-60m (18:00) -> fires once (and does not double-fire from 5b!)
+      res = engine.evaluate(
+        state: res.nextState,
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 0),
+      );
+      expect(res.requests, hasLength(1));
+      expect(res.requests.single.id, '2026-12-20:lesson_lead:ls_swim:60');
+      expect(res.requests.single.itemId, 'lesson_pack:ls_swim');
+      expect(res.requests.single.tier, WatchoutTier.c);
+      expect(res.requests.single.allowQuickActions, isTrue);
+      expect(
+        res.requests.single.spokenText,
+        '距离19:00游泳还有60分钟：带好泳衣、泳镜、防水耳机和护手霜',
+      );
+
+      // Repeat at 18:10 -> silent
+      res = engine.evaluate(
+        state: res.nextState,
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 10),
+      );
+      expect(res.requests, isEmpty);
+
+      // At T-30m (18:30) -> fires once
+      res = engine.evaluate(
+        state: res.nextState,
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 30),
+      );
+      expect(res.requests, hasLength(1));
+      expect(res.requests.single.id, '2026-12-20:lesson_lead:ls_swim:30');
+      expect(res.requests.single.spokenText, contains('还有30分钟'));
+
+      // At T-10m (18:50) -> fires once
+      res = engine.evaluate(
+        state: res.nextState,
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 50),
+      );
+      expect(res.requests, hasLength(1));
+      expect(res.requests.single.id, '2026-12-20:lesson_lead:ls_swim:10');
+      expect(res.requests.single.spokenText, contains('还有10分钟'));
+
+      // Repeat at 18:55 -> silent
+      res = engine.evaluate(
+        state: res.nextState,
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 55),
+      );
+      expect(res.requests, isEmpty);
+
+      // Marking lesson_pack:ls_swim acknowledged suppresses remaining checkpoints
+      final ackState = WatchoutLocalState.initial().copyWith(
+        itemDeliveries: const {
+          'lesson_pack:ls_swim': WatchoutItemDeliveryState(acknowledged: true),
+        },
+      );
+      final ackRes = engine.evaluate(
+        state: ackState,
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 30),
+      );
+      expect(ackRes.requests, isEmpty);
+
+      // Opening app after swimming started (19:05) skips all past checkpoints
+      final afterEventRes = engine.evaluate(
+        state: WatchoutLocalState.initial(),
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 19, 5),
+      );
+      expect(afterEventRes.requests, isEmpty);
+      expect(
+        afterEventRes.nextState.scheduledLessonsTriggeredToday,
+        containsAll([
+          'lesson_lead:ls_swim:60',
+          'lesson_lead:ls_swim:30',
+          'lesson_lead:ls_swim:10',
+        ]),
+      );
+
+      // Opening app at 18:35 skips stale T-60m (>25m overdue) and fires only T-30m
+      final midLateRes = engine.evaluate(
+        state: WatchoutLocalState.initial(),
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 35),
+      );
+      expect(midLateRes.requests, hasLength(1));
+      expect(midLateRes.requests.single.id, '2026-12-20:lesson_lead:ls_swim:30');
+      expect(
+        midLateRes.nextState.scheduledLessonsTriggeredToday,
+        containsAll(['lesson_lead:ls_swim:60', 'lesson_lead:ls_swim:30']),
+      );
+
+      // Opening app at 18:52 fires only closest T-10m and marks T-60m/T-30m skipped
+      final burstLateRes = engine.evaluate(
+        state: WatchoutLocalState.initial(),
+        snapshot: snap,
+        now: DateTime(2026, 12, 20, 18, 52),
+      );
+      expect(burstLateRes.requests, hasLength(1));
+      expect(burstLateRes.requests.single.id, '2026-12-20:lesson_lead:ls_swim:10');
+      expect(
+        burstLateRes.nextState.scheduledLessonsTriggeredToday,
+        containsAll([
+          'lesson_lead:ls_swim:60',
+          'lesson_lead:ls_swim:30',
+          'lesson_lead:ls_swim:10',
+        ]),
+      );
+
+      // Snooze on lesson_pack:ls_swim suppresses until snooze expires
+      final snoozeNow = DateTime(2026, 12, 20, 18, 30);
+      final snoozedState = WatchoutLocalState.initial().copyWith(
+        itemDeliveries: {
+          'lesson_pack:ls_swim': WatchoutItemDeliveryState(
+            localSnoozeUntilMs:
+                snoozeNow.add(const Duration(minutes: 10)).millisecondsSinceEpoch,
+          ),
+        },
+      );
+      final snoozedRes = engine.evaluate(
+        state: snoozedState,
+        snapshot: snap,
+        now: snoozeNow,
+      );
+      expect(snoozedRes.requests, isEmpty);
+    });
+  });
 }

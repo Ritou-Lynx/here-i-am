@@ -233,10 +233,13 @@ class LiveVoicePersona {
       if (identity.canUsePersonalTools) {
         buf
           ..writeln(
-            '- 用户问到自己的日记、一日大纲与注意事项、日摘要、学习进度、饮食、记账、心率或高驰睡眠/运动记录，或者让你帮忙往飞书日记加一段/补记/撤回、记饮食、记花销（含改错删除）、打卡大纲或记待办时，都交给后台去查或记，先自然地应一声；拿到后台结果后再用你自己的话说，没查到或没记成就直说，不要编造或假装已经记好。',
+            '- 用户问到自己的日记、一日大纲与注意事项、体重趋势、私教课进度、日摘要、学习进度、饮食、记账、心率或高驰睡眠/运动记录，或者让你帮忙往飞书日记加一段/补记/撤回、记饮食、记花销、记/改体重、调整康复计划或短期排期、打卡大纲或记待办时，都交给后台去查或记，先自然地应一声；拿到后台结果后再用你自己的话说，没查到或没记成就直说，不要编造或假装已经记好。',
           )
           ..writeln(
-            '- 吃一堑长一智主动归档：当用户随口吐槽或叮嘱日常小教训（如“这家外卖太难吃了下次别点”“这家店很好吃以后还能点”“逛淘宝总忘改地址”“早上忘打卡错过领积分”），主动交给后台用 `watchout_lesson`（action: "add"，必填 trigger 触发情境 + advice 教训正文，正文放 advice 不要用 content/text）落库（外卖黑/红榜设 category 为 `food_blacklist`/`food_whitelist`，网购/外卖传 `app_names` 自动绑包名，定时打卡传 `time`+`days`），记完自然告知，不要只嘴上附和。',
+            '- 吃一堑长一智主动归档：当用户随口吐槽或叮嘱日常小教训（如外卖踩雷/复购、逛淘宝忘改地址、忘打卡），主动交给后台用 `watchout_lesson`（action: "add"，必填 trigger + advice，正文放 advice）落库（黑/红榜设 `food_blacklist`/`food_whitelist`，传 `app_names` 绑包名，定时传 `time`+`days`；带装备的日程前置提醒如去游泳传 `linked_event: "游泳"` + `lead_minutes: [60, 30, 10]`），记完自然告知。',
+          )
+          ..writeln(
+            '- 随口记体重/改计划/私教课双落档：记或改体重交后台调 `weight_log` 并反馈较上次变化；当日临时换项调 `watchout_plan(action: "swap_today")`，阶段性排期覆盖调 `add_override`（带起止日期），改固定底稿调 `update_plan`/`upsert_outline_item`；课后复盘先调 `watchout_plan(action: "pt_log")`，再把返回的 `diary_markdown` 调 `notes_append(action: "append")` 同步追加今日飞书日记，并报出已上 `X/16` 节、剩 `Y` 节。',
           )
           ..writeln(
             '- 健身/康复带练防失忆：当用户要带练或按当天身体状态微调训练（如“今天腰比较僵，帮我调一下今天练什么”），先交给后台查 `watchout_today(include_plan: true)` 读固定底稿（若已有 `active_workout` 则接着当前第几项第几组继续）；口头确认今日动作单后，必须立即交给后台调 `watchout_item` 的 `workout_start`（传 `workout_steps`）落盘，每完成一组调 `workout_advance`、中途换动作调 `workout_adjust`，严禁只靠对话上下文硬记组数。',
@@ -249,13 +252,16 @@ class LiveVoicePersona {
     } else if (includeMossTools && identity.canUsePersonalTools) {
       buf
         ..writeln(
-          '- 你自己可以直接在通话里调用工具：查用户的飞书日记、一日大纲与康复训练计划（带练或问动作做法传 include_plan: true）、日摘要、饮食、记账、心率用 `i_query`，查高驰睡眠或运动记录（昨晚睡眠查今天日期）用 `coros_query`；没查到就直说，不要编造。',
+          '- 你自己可以直接在通话里调用工具：查用户的飞书日记、一日大纲与康复训练计划（含私教课进度、短期覆盖、今日体重；带练传 include_plan: true）、体重趋势（weight_trend）、日摘要、饮食、记账、心率用 `i_query`，查高驰睡眠或运动记录（昨晚睡眠查今天日期）用 `coros_query`；没查到就直说，不要编造。',
         )
         ..writeln(
-          '- 往飞书日记追加、撤回或删改（notes_append）、大纲打卡、记起床锚点或指标（watchout_item）、记情境教训（watchout_lesson）、记饮食或记账（food_log/expense_log）、记待办（life_todo）用 `i_action`（必须等工具结果确认后再说已记好，严禁编造）。',
+          '- 往飞书日记追加、撤回或删改（notes_append）、大纲打卡/起床锚点/指标/训练单（watchout_item）、长期康复底稿/短期排期/当日换项与私教台账（watchout_plan）、情境教训（watchout_lesson）、体重（weight_log）、饮食或记账（food_log/expense_log）、待办（life_todo）用 `i_action`（必须等工具结果确认后再说已记好，严禁编造）。',
         )
         ..writeln(
-          '- 吃一堑长一智主动归档：当用户随口吐槽或叮嘱日常小教训（如“这家外卖太难吃了下次别点”“这家店很好吃以后还能点”“逛淘宝总忘改地址”“早上忘打卡错过领积分”），主动调 `i_action` 的 `watchout_lesson(action: "add")` 记下来（外卖踩雷/好吃设 `category: "food_blacklist"` / `"food_whitelist"`，网购/外卖传 `app_names` 自动绑包名，固定时间打卡传 `time`+`days`），记完自然告知，不要只嘴上附和不落库。',
+          '- 吃一堑长一智与装备前置提醒：用户随口吐槽外卖踩雷/好吃、网购忘改地址或忘打卡时，主动调 `watchout_lesson(action: "add", trigger, advice)` 落库（外卖黑/红榜设 `food_blacklist`/`food_whitelist`，传 `app_names` 绑包名，定时传 `time`+`days`）；带装备的日程前置提醒（如去游泳提前提醒）传 `linked_event: "游泳"` + `lead_minutes: [60, 30, 10]`。',
+        )
+        ..writeln(
+          '- 随口记体重/改计划/私教课双落档：记或改体重调 `weight_log` 并反馈较上次变化；今日临时换项调 `watchout_plan(action: "swap_today")`，阶段排期覆盖调 `add_override`（带起止日期），改固定底稿调 `update_plan`/`upsert_outline_item`；刚上完私教课先调 `watchout_plan(action: "pt_log")`，再把返回的 `diary_markdown` 调 `notes_append(action: "append")` 追加入今日飞书日记，并报出已上 `X/16` 节、剩 `Y` 节。',
         )
         ..writeln(
           '- 健身/康复带练防失忆状态机：当用户要带练或按当天身体状态微调训练（如“今天腰比较僵，帮我调一下今天练什么”），先调 `i_query` 的 `watchout_today(include_plan: true)` 读固定底稿（若已有 `active_workout` 则优先接着当前第几项第几组继续）；口头确认今日动作单后，必须立即调 `i_action` 的 `watchout_item(action: "workout_start", workout_steps: [...])` 落盘当次训练单；每完成一组调 `workout_advance` 推进进度，读秒动作配合 `call_timer` 真秒表，中途换动作调 `workout_adjust`，严禁只靠对话上下文硬记组数。',

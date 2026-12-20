@@ -58,7 +58,8 @@ const APP_TOOL_NAMES = Object.freeze([
   'life_digest', 'life_todo', 'life_profile',
   'study_today', 'study_source', 'study_progress',
   'heart_rate', 'food_day', 'food_log', 'expense_day', 'expense_log',
-  'watchout_today', 'watchout_item', 'watchout_lesson',
+  'watchout_today', 'watchout_item', 'watchout_lesson', 'watchout_plan',
+  'weight_trend', 'weight_log',
 ]);
 
 // 生产用读取层：动态加载 tools/i_memory/i_memory_read.mjs 的 openReadModel。
@@ -174,7 +175,7 @@ export function createApp({
   }
   // A1 + W1 app frontend: separate domain surface (approved read and domain write tools; never i_chat_turn or i_remember).
   const appWatchout = watchout?.forFrontend('here_i_am_app') ?? null;
-  const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_')), ...appWatchout.tools] : tools;
+  const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_') && !tool.name.startsWith('weight_')), ...appWatchout.tools] : tools;
   const appSourceHandlers = appWatchout ? { ...handlers, ...appWatchout.handlers } : handlers;
   const appTools = appSourceTools.filter(tool => APP_TOOL_NAMES.includes(tool.name));
   const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, appSourceHandlers[tool.name]]));

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,11 +12,13 @@ import 'package:memex/data/services/coros_mcp_service.dart';
 import 'package:memex/data/services/coros_sync_service.dart';
 import 'package:memex/data/services/ble_heart_rate_gateway.dart';
 import 'package:memex/data/services/mcp_token_storage.dart';
+import 'package:memex/data/services/weight_mcp_service.dart';
 import 'package:memex/db/app_database.dart';
 import 'package:memex/domain/models/agent_definitions.dart';
 import 'package:memex/domain/models/llm_config.dart';
 import 'package:memex/ui/companion/widgets/insight_strip.dart';
 import 'package:memex/ui/companion/widgets/live_heart_rate_card.dart';
+import 'package:memex/ui/companion/widgets/weight_trend_card.dart';
 import 'package:memex/ui/core/themes/spring_rain_ui_tokens.dart';
 import 'package:memex/ui/memory/widgets/memory_card_detail_screen_v3.dart';
 import 'package:memex/ui/memory/widgets/memory_summary_card_v3.dart';
@@ -43,9 +46,14 @@ const _healthInfo = Color(0xFF526E72);
 /// 2. Synced local files — fallback when API is unavailable
 /// 3. Health-related Memory V3 cards
 class CompanionHealthPanel extends StatefulWidget {
-  const CompanionHealthPanel({super.key, this.heartRateGateway});
+  const CompanionHealthPanel({
+    super.key,
+    this.heartRateGateway,
+    this.weightService,
+  });
 
   final BleHeartRateGateway? heartRateGateway;
+  final WeightMcpService? weightService;
 
   @override
   State<CompanionHealthPanel> createState() => _CompanionHealthPanelState();
@@ -54,6 +62,7 @@ class CompanionHealthPanel extends StatefulWidget {
 class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
   final _logger = getLogger('CompanionHealthPanel');
   final _scrollController = ScrollController();
+  final _weightCardKey = GlobalKey<WeightTrendCardState>();
 
   bool _loading = true;
   bool _syncing = false;
@@ -804,9 +813,14 @@ class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
-      onRefresh: _loadData,
+      onRefresh: _refreshPanel,
       child: _buildBody(),
     );
+  }
+
+  Future<void> _refreshPanel() async {
+    unawaited(_weightCardKey.currentState?.refresh());
+    await _loadData();
   }
 
   Widget _buildBody() {
@@ -815,6 +829,8 @@ class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
         controller: _scrollController,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
+          _buildWeightTrendCard(),
+          const SizedBox(height: 12),
           _buildLiveHeartRateCard(),
           const SizedBox(height: 48),
           const Center(
@@ -832,6 +848,8 @@ class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
         controller: _scrollController,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
+          _buildWeightTrendCard(),
+          const SizedBox(height: 12),
           _buildLiveHeartRateCard(),
           const SizedBox(height: 80),
           Center(
@@ -856,6 +874,8 @@ class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
         controller: _scrollController,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
+          _buildWeightTrendCard(),
+          const SizedBox(height: 12),
           _buildLiveHeartRateCard(),
           const SizedBox(height: 80),
           _buildNoDataPrompt(),
@@ -868,6 +888,8 @@ class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
         controller: _scrollController,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
+          _buildWeightTrendCard(),
+          const SizedBox(height: 12),
           _buildLiveHeartRateCard(),
           const SizedBox(height: 80),
           _buildConnectPrompt(),
@@ -910,6 +932,8 @@ class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
 
   List<Widget> _buildCardList() {
     final items = <Widget>[];
+
+    items.add(_buildWeightTrendCard());
 
     // Native BLE HRS is independent from COROS cloud metrics and is always
     // the first Health surface, including unconfigured/error states.
@@ -1100,6 +1124,13 @@ class _CompanionHealthPanelState extends State<CompanionHealthPanel> {
     }
 
     return items;
+  }
+
+  Widget _buildWeightTrendCard() {
+    return WeightTrendCard(
+      key: _weightCardKey,
+      service: widget.weightService,
+    );
   }
 
   Widget _buildLiveHeartRateCard() {
