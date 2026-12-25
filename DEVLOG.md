@@ -1,3 +1,30 @@
+## 2026-12-25 Koma 侧 MCP 同步渠道落地（已推送 GitHub `fd204eb`）
+- 用户批准改 Koma（远端 AI 接入改动已推送，仓库最新）；MCP 备用机不在身边、候选暂不部署，GitHub 渠道保留作备用、不废弃。
+- 新增 `backend/app/study/mcp_sync.py`：`McpSyncClient` 实现与 `GitHubRepoClient` 相同的 6 方法传输接口，底层 MCP streamable HTTP + OAuth；`GitHubSyncService` 经 `client_factory`/`config_getter` 注入复用同步/合并/指纹/设备身份，核心逻辑零改动。
+- 渠道切换 `settings.sync_channel`（mcp/github）；`mcp_sync_config` 解析虚拟仓库 `here-i-am/koma-sync`+令牌使服务门控通过；`make_sync_client` 按渠道选传输。
+- 回环 OAuth 配对（`127.0.0.1:47861/koma/sync/callback`）：动态注册 + PKCE S256 + 浏览器口令页 + 轮换 refresh；凭证存 `data_dir/mcp_sync_token.json`（不入 .env），401 透明刷新。
+- API：通用 `/api/sync` status/test/run（活动渠道）+ `/api/sync/mcp` pair/pair/status/unpair；旧 `/api/sync/github/*` 保留为别名。设置页加渠道选择器、MCP 地址/设备/配对控件与实时配对进度。
+- 验证：`test_mcp_sync.py` 8 项（传输映射/冲突与 not-found 错误映射/401 刷新/经服务的双设备整链路复用/PKCE/渠道选择/配对助手）+ 既有 GitHub 6 项全过；前端 `tsc --noEmit` 通过。已 commit+push origin/main（`6cf15cb..fd204eb`）。
+- 待办：MCP 候选部署备用机（需授权、机器不在身边）后即可在 Koma 设置页切「林埃 MCP」并配对联调；here-i-am 侧 MCP 候选改动仍在 v3-lab 工作区未提交。
+
+## 2026-12-25 K1 Koma 同步中枢（MCP 侧）+ 语言工具全前端开放（源码候选，未部署）
+- 用户定案：同步不必绑 GitHub，改用 i MCP 做中枢；语言工具对全部已接入 AI 开放（不限 Claude/ChatGPT）。
+- 全前端：`LANG_FRONTENDS` 与 attach 循环扩到 claude/chatgpt/gemini/antigravity/sesame/app 六前端；测试改为六前端均获 lang 工具与 i_context 注入。
+- 调研：Koma `GitHubSyncService` 已内置 `client_factory` 依赖注入，传输层仅 6 方法；换 MCP 传输可 100% 复用同步/合并/指纹逻辑。见 `docs/development/RESEARCH_20261225_koma-sync-transport.md`。
+- 新增 `koma_sync_tools.mjs`：`koma_sync_status/list/read/write` 四工具，模拟 GitHub devices/*.json 存储（sha 乐观并发、≤1MB、schema 1 校验），写入即经 `onSnapshot` 内联合并进 lang ledger（MCP 渠道实时串联，免桥接计划任务）。
+- 新 OAuth 前端 `koma`：回环回调 `http://127.0.0.1:47861/koma/sync/callback`，口令配对，writeEnabled 时获 i.write；koma 前端请求体单独放宽 2MB（其余前端不动）。
+- `chatgpt_candidate.mjs` 增 KOMA_PATCHES（server+oauth，mainline/legacy 双向字节精确）；新候选 server `92fb4ff2…`、oauth `3afb55b9…`，哈希钉更新。
+- 验证：koma 7/7、lang+候选 27/27；全套 347 项 340 过 0 失败 7 既有跳过（含 diagnostics koma 分类、注册表冻结集合更新）。未 commit/push、未触碰生产。Koma 侧 `McpSyncClient`+设置渠道切换为下一步（Koma 仓库现已可改）。
+
+## 2026-12-25 L1 语言知识库 + Koma 桥接（源码候选，未部署）
+- 需求：语音聊天随口记生词/语法点，下次会话开场自动注入待复习词句让 AI 自然带入复习；与 Koma 收藏双向打通。Koma 远端有未推送改动，本轮零 Koma 代码改动。
+- 调研：Koma 同步会合并私有仓库里任何 `devices/*.json` 设备快照（LWW+tombstone），MCP 伪装虚拟设备即可双向打通。
+- 新增 `lang_tools.mjs`：`lang_log`/`lang_review`/`lang_review_log` 三工具，Leitner 阶梯 1/2/4/7/15/30/60/120 天，`i_context` 热注入复习块；复习不改 `updated_at` 防覆盖 Koma 闪卡进度。`lang.json` 开关，对全部已接入前端开放（见当日 K1 条目）。
+- `chatgpt_candidate.mjs` 增 LANG_PATCHES（双向字节精确），新候选 server `92711ade…`（叠加 W2.6 源码态），哈希钉同步更新。
+- 新增 `tools/lang_bridge/`：虚拟 Koma 设备桥接件（导入收藏/笔记→ledger，导出聊天词条→收藏页，指纹去重、私有仓库校验、令牌不入日志）+ README。
+- 验证：lang 13/13、bridge 4/4、候选+food 18/18；全套 340 项 333 过 0 失败 7 既有跳过。未 commit/push、未触碰生产。
+- 交接：`docs/development/handoffs/RELAY_20261225_l1-lang-koma.md`（部署步骤、App Dart 白名单后续、Koma 无需改动）。
+
 ## 2026-12-20 GPT-Live 语音模型升级至 1.2
 - 新会话和设置页统一使用 gpt-live-1.2，沿用 WebRTC 纯语音、音色和工具委托。未启用视频。
 - 相关 Dart 静态检查和 82 项 Flutter 测试通过。未安装、未使用真实账号拨测。

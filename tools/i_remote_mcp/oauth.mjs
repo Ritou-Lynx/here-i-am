@@ -38,12 +38,17 @@ export const APP_CALLBACKS = Object.freeze([
   'http://127.0.0.1:47859/hereiam/i-mcp/callback',
 ]);
 
+export const KOMA_CALLBACKS = Object.freeze([
+  'http://127.0.0.1:47861/koma/sync/callback',
+]);
+
 export const FRONTEND_CALLBACKS = Object.freeze({
   claude_web: CLAUDE_AI_CALLBACKS,
   chatgpt_web: Object.freeze([CHATGPT_CALLBACK_URI]),
   antigravity: ANTIGRAVITY_CALLBACKS,
   sesame: SESAME_CALLBACKS,
   here_i_am_app: APP_CALLBACKS,
+  koma: KOMA_CALLBACKS,
 });
 
 // Exact relay hosts only; canonical spelling also excludes explicit default ports,

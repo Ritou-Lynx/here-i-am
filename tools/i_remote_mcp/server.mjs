@@ -7,9 +7,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { OAuthServer, chatgptEnabledFromEnv, geminiEnabledFromEnv, antigravityEnabledFromEnv, sesameEnabledFromEnv, appEnabledFromEnv, revokeAll, setPassphrase } from './oauth.mjs';
 import { readFileSync } from 'node:fs';
-import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, createNotesDiaryDomainTools, createWatchoutDomainTools, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';
+import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, createNotesDiaryDomainTools, createWatchoutDomainTools, createLangDomainTools, DomainToolInputError, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';
 import { HEART_RATE_DEFAULT_PORT, createHeartRateIngestServer } from './heart_rate.mjs';
 import { createRequestDiagnostics, createJsonlDiagnosticWriter } from './diagnostics.mjs';
+import { createKomaSyncTools, KomaSyncInputError } from './koma_sync_tools.mjs';
+import { openLangStore, langMergeKomaSnapshot } from './lang_tools.mjs';
 import {
   SUPPORTED_PROTOCOL_VERSIONS,
   createToolHandlers,
@@ -47,6 +49,7 @@ export const DEFAULTS = Object.freeze({
 
 // i_chat_turn 一次最多 6 万字（中文约 180KB），留出 JSON 转义余量。
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_KOMA_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_PHONE_BODY_BYTES = 4 * 1024;
 const MAX_SESSIONS = 100;
 const SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
@@ -60,6 +63,7 @@ const APP_TOOL_NAMES = Object.freeze([
   'heart_rate', 'food_day', 'food_log', 'expense_day', 'expense_log',
   'watchout_today', 'watchout_item', 'watchout_lesson', 'watchout_plan',
   'weight_trend', 'weight_log',
+  'lang_review', 'lang_log', 'lang_review_log',
 ]);
 
 // 生产用读取层：动态加载 tools/i_memory/i_memory_read.mjs 的 openReadModel。
@@ -106,7 +110,8 @@ export function createApp({
   const lifeDigest = createLifeDigestDomainTools({ stateDir, now });
   const notesDiary = createNotesDiaryDomainTools({ stateDir, now });
   const watchout = createWatchoutDomainTools({ stateDir, now });
-  const writeEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback || coreRemember || domainTools?.tools.some(tool => tool.requiredScope === 'i.write') || studyTools || lifeDigest || notesDiary || watchout);
+  const lang = createLangDomainTools({ stateDir, now });
+  const writeEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback || coreRemember || domainTools?.tools.some(tool => tool.requiredScope === 'i.write') || studyTools || lifeDigest || notesDiary || watchout || lang);
   const oauth = new OAuthServer({ stateDir, publicUrl, now, options: oauthOptions, writeEnabled, chatgptEnabled, geminiEnabled, antigravityEnabled, sesameEnabled, appEnabled });
   if(domainTools&&(domainTools.tools.some(tool=>!WEB_DOMAIN_TOOLS.includes(tool.name))||Object.keys(domainTools.handlers).some(name=>!domainTools.tools.some(tool=>tool.name===name))))throw new Error('planner_tools_forbidden_on_web');
   const handlers = {...createToolHandlers({ getReadModel, identityLoader, now, timeZone, writeback, coreRemember }),...domainTools?.handlers,...studyTools?.claude_web.handlers,...heartRate?.handlers,...notesDiary?.handlers};
@@ -173,12 +178,37 @@ export function createApp({
       watchout.attach(frontendHandlers, frontendTools, { frontend });
     }
   }
+  // L1: language review for every connected frontend (i_context hot-injection) and the app domain surface.
+  if (lang) {
+    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],
+      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {
+      lang.attach(frontendHandlers, frontendTools, { frontend });
+    }
+  }
   // A1 + W1 app frontend: separate domain surface (approved read and domain write tools; never i_chat_turn or i_remember).
   const appWatchout = watchout?.forFrontend('here_i_am_app') ?? null;
   const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_') && !tool.name.startsWith('weight_')), ...appWatchout.tools] : tools;
   const appSourceHandlers = appWatchout ? { ...handlers, ...appWatchout.handlers } : handlers;
   const appTools = appSourceTools.filter(tool => APP_TOOL_NAMES.includes(tool.name));
   const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, appSourceHandlers[tool.name]]));
+  if (lang) {
+    const appLang = lang.forFrontend('here_i_am_app');
+    for (const tool of appLang.tools) if (!appTools.some(item => item.name === tool.name)) appTools.push(tool);
+    Object.assign(appHandlers, appLang.handlers);
+  }
+  // K1: Koma sync hub frontend (device-snapshot store + inline merge into the lang ledger).
+  const komaSync = lang ? createKomaSyncTools({
+    langDir: lang.config.lang_dir, now,
+    mapError: error => error instanceof KomaSyncInputError ? new DomainToolInputError(error.message) : error,
+    onSnapshot: snap => {
+      const store = openLangStore(lang.config.lang_dir);
+      const doc = store.load(), before = JSON.stringify(doc);
+      langMergeKomaSnapshot(doc, snap);
+      if (JSON.stringify(doc) !== before) store.save(doc);
+    },
+  }) : null;
+  const komaTools = komaSync ? [...komaSync.tools] : [];
+  const komaHandlers = komaSync ? { ...komaSync.handlers } : {};
   const origins = new Set([...allowedOrigins, oauth.issuer, ...(chatgptEnabled ? [CHATGPT_ORIGIN] : [])]);
   const sessions = new Map();
 
@@ -236,6 +266,9 @@ export function createApp({
     } else if (auth.frontend === 'here_i_am_app') {
       frontendHandlers = appHandlers;
       frontendTools = appTools;
+    } else if (auth.frontend === 'koma') {
+      frontendHandlers = komaHandlers;
+      frontendTools = komaTools;
     } else {
       res.setHeader('WWW-Authenticate', oauth.wwwAuthenticate('invalid_token'));
       return sendJson(res, 401, { error: 'invalid_token' });
@@ -264,7 +297,7 @@ export function createApp({
 
     let payload;
     try {
-      payload = JSON.parse(await readBody(req));
+      payload = JSON.parse(await readBody(req, auth.frontend === 'koma' ? MAX_KOMA_BODY_BYTES : MAX_BODY_BYTES));
     } catch (error) {
       if (error instanceof BodyTooLargeError) return sendJson(res, 413, rpcErr(null, -32600, 'Request too large'));
       return sendJson(res, 400, rpcErr(null, -32700, 'Parse error'));

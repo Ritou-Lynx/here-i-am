@@ -22,6 +22,7 @@ export function callbackClass(value) {
   if (frontend === 'antigravity') return 'antigravity';
   if (frontend === 'sesame') return 'sesame';
   if (frontend === 'here_i_am_app') return 'here_i_am_app';
+  if (frontend === 'koma') return 'koma';
   try {
     const url = new URL(value);
     if (['oauth-redirect.googleusercontent.com', 'oauth-redirect-sandbox.googleusercontent.com'].includes(url.hostname)) return 'google_relay_other';
@@ -104,7 +105,7 @@ export function createRequestDiagnostics(req, { issuer, resource, diagnostic = (
     registration(values, kept) {
       const callbacks = Array.isArray(values) ? values : [];
       const classes = callbacks.map(callbackClass);
-      base.callback_class = ['gemini_pattern', 'claude', 'chatgpt', 'antigravity', 'sesame', 'here_i_am_app', 'google_relay_other', 'other', 'absent']
+      base.callback_class = ['gemini_pattern', 'claude', 'chatgpt', 'antigravity', 'sesame', 'here_i_am_app', 'koma', 'google_relay_other', 'other', 'absent']
         .find(value => classes.includes(value)) ?? 'absent';
       if (base.callback_class === 'other') {
         base.callback_shapes = [...new Set(callbacks.filter(value => callbackClass(value) === 'other')

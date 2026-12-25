@@ -1873,6 +1873,92 @@ const WATCHOUT_M1_PATCHES = {
     mcp: [], writeback: [], diagnostics: [],
   },
 };
+// L1 (12-25): language knowledge base — lang_log/lang_review/lang_review_log for Claude/ChatGPT and the app
+// domain surface, i_context hot-injection, enabled by <stateDir>/lang.json. Koma exchange lives in tools/lang_bridge.
+const LANG_SOURCE = readFileSync(join(REPO_ROOT,'tools','i_remote_mcp','lang_tools.mjs'),'utf8').replaceAll('\r\n','\n');
+assert.ok(!/\$[$&`'<0-9]/.test(LANG_SOURCE),'lang_tools.mjs must not contain String.replace patterns');
+const LANG_MAIN_IMPORT = ["import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, createNotesDiaryDomainTools, createWatchoutDomainTools, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';",
+  "import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, createNotesDiaryDomainTools, createWatchoutDomainTools, createLangDomainTools, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';"];
+const LANG_APP_NAMES = ["  'weight_trend', 'weight_log',\n]);",
+  "  'weight_trend', 'weight_log',\n  'lang_review', 'lang_log', 'lang_review_log',\n]);"];
+const LANG_MAIN_CREATE = ["  const watchout = createWatchoutDomainTools({ stateDir, now });\n  const writeEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback || coreRemember || domainTools?.tools.some(tool => tool.requiredScope === 'i.write') || studyTools || lifeDigest || notesDiary || watchout);",
+  "  const watchout = createWatchoutDomainTools({ stateDir, now });\n  const lang = createLangDomainTools({ stateDir, now });\n  const writeEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback || coreRemember || domainTools?.tools.some(tool => tool.requiredScope === 'i.write') || studyTools || lifeDigest || notesDiary || watchout || lang);"];
+const LANG_MAIN_ATTACH_BEFORE = "  if (watchout) {\n    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],\n      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {\n      watchout.attach(frontendHandlers, frontendTools, { frontend });\n    }\n  }\n  // A1 + W1 app frontend: separate domain surface (approved read and domain write tools; never i_chat_turn or i_remember).\n  const appWatchout = watchout?.forFrontend('here_i_am_app') ?? null;\n  const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_') && !tool.name.startsWith('weight_')), ...appWatchout.tools] : tools;\n  const appSourceHandlers = appWatchout ? { ...handlers, ...appWatchout.handlers } : handlers;\n  const appTools = appSourceTools.filter(tool => APP_TOOL_NAMES.includes(tool.name));\n  const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, appSourceHandlers[tool.name]]));";
+const LANG_MAIN_ATTACH_AFTER = "  if (watchout) {\n    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],\n      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {\n      watchout.attach(frontendHandlers, frontendTools, { frontend });\n    }\n  }\n  // L1: language review for every connected frontend (i_context hot-injection) and the app domain surface.\n  if (lang) {\n    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],\n      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {\n      lang.attach(frontendHandlers, frontendTools, { frontend });\n    }\n  }\n  // A1 + W1 app frontend: separate domain surface (approved read and domain write tools; never i_chat_turn or i_remember).\n  const appWatchout = watchout?.forFrontend('here_i_am_app') ?? null;\n  const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_') && !tool.name.startsWith('weight_')), ...appWatchout.tools] : tools;\n  const appSourceHandlers = appWatchout ? { ...handlers, ...appWatchout.handlers } : handlers;\n  const appTools = appSourceTools.filter(tool => APP_TOOL_NAMES.includes(tool.name));\n  const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, appSourceHandlers[tool.name]]));\n  if (lang) {\n    const appLang = lang.forFrontend('here_i_am_app');\n    for (const tool of appLang.tools) if (!appTools.some(item => item.name === tool.name)) appTools.push(tool);\n    Object.assign(appHandlers, appLang.handlers);\n  }";
+const LANG_LEGACY_CREATE_BEFORE = "  const notesDiaryConfig = loadNotesDiaryConfig(stateDir);\n  const notesDiaryTools = notesDiaryConfig ? createNotesDiaryTools({ config: notesDiaryConfig, stateDir, now }) : null;\n  const watchout = createWatchoutTools({ stateDir, now });\n  const legacyWriteEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback);\n  const writeEnabled = Boolean(legacyWriteEnabled || foodTools || studyTools || expenseTools || notesDiaryTools || watchout || loadLifeDigestConfig(stateDir));";
+const LANG_LEGACY_CREATE_AFTER = "  const notesDiaryConfig = loadNotesDiaryConfig(stateDir);\n  const notesDiaryTools = notesDiaryConfig ? createNotesDiaryTools({ config: notesDiaryConfig, stateDir, now }) : null;\n  const watchout = createWatchoutTools({ stateDir, now });\n  const langTools = createLangTools({ stateDir, now });\n  const legacyWriteEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback);\n  const writeEnabled = Boolean(legacyWriteEnabled || foodTools || studyTools || expenseTools || notesDiaryTools || watchout || loadLifeDigestConfig(stateDir) || langTools);";
+const LANG_LEGACY_ATTACH_BEFORE = "  if (watchout) {\n    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],\n      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {\n      watchout.attach(frontendHandlers, frontendTools, { frontend });\n    }\n  }\n  // A1 + W1 app frontend: expose approved read and domain write tools (never i_chat_turn or i_remember).\n  const appWatchout = watchout?.forFrontend('here_i_am_app') ?? null;\n  const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_') && !tool.name.startsWith('weight_')), ...appWatchout.tools] : tools;\n  const appSourceHandlers = { ...handlers, ...(expenseTools ? expenseTools.here_i_am_app.handlers : {}), ...(appWatchout ? appWatchout.handlers : {}) };\n  const appTools = appSourceTools.filter(tool => APP_TOOL_NAMES.includes(tool.name));\n  const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, appSourceHandlers[tool.name]]));\n";
+const LANG_LEGACY_ATTACH_AFTER = "  if (watchout) {\n    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],\n      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {\n      watchout.attach(frontendHandlers, frontendTools, { frontend });\n    }\n  }\n  // L1: language review for every connected frontend (i_context hot-injection) and the app domain surface.\n  if (langTools) {\n    for (const [frontendHandlers, frontendTools, frontend] of [[handlers, tools, 'claude_web'], [chatgptHandlers, chatgptTools, 'chatgpt_web'],\n      [geminiHandlers, geminiTools, 'gemini_web'], [antigravityHandlers, antigravityTools, 'antigravity'], [sesameHandlers, sesameTools, 'sesame']]) {\n      langTools.attach(frontendHandlers, frontendTools, { frontend });\n    }\n  }\n  // A1 + W1 app frontend: expose approved read and domain write tools (never i_chat_turn or i_remember).\n  const appWatchout = watchout?.forFrontend('here_i_am_app') ?? null;\n  const appSourceTools = appWatchout ? [...tools.filter(tool => !tool.name.startsWith('watchout_') && !tool.name.startsWith('weight_')), ...appWatchout.tools] : tools;\n  const appSourceHandlers = { ...handlers, ...(expenseTools ? expenseTools.here_i_am_app.handlers : {}), ...(appWatchout ? appWatchout.handlers : {}) };\n  const appTools = appSourceTools.filter(tool => APP_TOOL_NAMES.includes(tool.name));\n  const appHandlers = Object.fromEntries(appTools.map(tool => [tool.name, appSourceHandlers[tool.name]]));\n  if (langTools) {\n    const appLang = langTools.forFrontend('here_i_am_app');\n    for (const tool of appLang.tools) if (!appTools.some(item => item.name === tool.name)) appTools.push(tool);\n    Object.assign(appHandlers, appLang.handlers);\n  }\n";
+const LANG_PATCHES = {
+  mainline: {
+    server: [LANG_MAIN_IMPORT, LANG_APP_NAMES, LANG_MAIN_CREATE, [LANG_MAIN_ATTACH_BEFORE, LANG_MAIN_ATTACH_AFTER]],
+    oauth: [], mcp: [], writeback: [], diagnostics: [],
+  },
+  legacy: {
+    server: [
+      ["const HERE = dirname(fileURLToPath(import.meta.url));",
+        LANG_SOURCE.trimEnd()+"\n\n"+"const HERE = dirname(fileURLToPath(import.meta.url));"],
+      LANG_APP_NAMES,
+      [LANG_LEGACY_CREATE_BEFORE, LANG_LEGACY_CREATE_AFTER],
+      [LANG_LEGACY_ATTACH_BEFORE, LANG_LEGACY_ATTACH_AFTER],
+      ["  loadNotesDiaryConfig(stateDir);\n  loadWatchoutConfig(stateDir);",
+        "  loadNotesDiaryConfig(stateDir);\n  loadWatchoutConfig(stateDir);\n  loadLangConfig(stateDir);"],
+      [" && !(error instanceof NotesDiaryInputError) && !(error instanceof WatchoutInputError)) throw error;",
+        " && !(error instanceof NotesDiaryInputError) && !(error instanceof WatchoutInputError) && !(error instanceof LangInputError)) throw error;"],
+      ["|watchout_[a-z_]+|weight_[a-z_]+)(?::|$)/",
+        "|watchout_[a-z_]+|weight_[a-z_]+|lang_[a-z_]+)(?::|$)/"],
+      ["...NOTES_DIARY_TOOL_NAMES,...WATCHOUT_TOOL_NAMES].includes(name)",
+        "...NOTES_DIARY_TOOL_NAMES,...WATCHOUT_TOOL_NAMES,...LANG_TOOL_NAMES].includes(name)"],
+    ],
+    oauth: [], mcp: [], writeback: [], diagnostics: [],
+  },
+};
+// K1 (12-25): Koma sync hub — a 'koma' OAuth frontend (loopback callback) hosting the devices/*.json snapshot
+// store Koma's sync client talks to, with inline merge into the lang ledger on write. 2MB body cap for koma only.
+const KOMA_SOURCE = readFileSync(join(REPO_ROOT,'tools','i_remote_mcp','koma_sync_tools.mjs'),'utf8').replaceAll('\r\n','\n');
+assert.ok(!/\$[$&`'<0-9]/.test(KOMA_SOURCE),'koma_sync_tools.mjs must not contain String.replace patterns');
+const KOMA_OAUTH_CALLBACKS = ["export const APP_CALLBACKS = Object.freeze([\n  'http://127.0.0.1:47859/hereiam/i-mcp/callback',\n]);\n\nexport const FRONTEND_CALLBACKS = Object.freeze({\n  claude_web: CLAUDE_AI_CALLBACKS,\n  chatgpt_web: Object.freeze([CHATGPT_CALLBACK_URI]),\n  antigravity: ANTIGRAVITY_CALLBACKS,\n  sesame: SESAME_CALLBACKS,\n  here_i_am_app: APP_CALLBACKS,\n});",
+  "export const APP_CALLBACKS = Object.freeze([\n  'http://127.0.0.1:47859/hereiam/i-mcp/callback',\n]);\n\nexport const KOMA_CALLBACKS = Object.freeze([\n  'http://127.0.0.1:47861/koma/sync/callback',\n]);\n\nexport const FRONTEND_CALLBACKS = Object.freeze({\n  claude_web: CLAUDE_AI_CALLBACKS,\n  chatgpt_web: Object.freeze([CHATGPT_CALLBACK_URI]),\n  antigravity: ANTIGRAVITY_CALLBACKS,\n  sesame: SESAME_CALLBACKS,\n  here_i_am_app: APP_CALLBACKS,\n  koma: KOMA_CALLBACKS,\n});"];
+const KOMA_BODY_LIMIT = ["const MAX_BODY_BYTES = 256 * 1024;\nconst MAX_PHONE_BODY_BYTES = 4 * 1024;",
+  "const MAX_BODY_BYTES = 256 * 1024;\nconst MAX_KOMA_BODY_BYTES = 2 * 1024 * 1024;\nconst MAX_PHONE_BODY_BYTES = 4 * 1024;"];
+const KOMA_DISPATCH = ["    } else if (auth.frontend === 'here_i_am_app') {\n      frontendHandlers = appHandlers;\n      frontendTools = appTools;\n    } else {",
+  "    } else if (auth.frontend === 'here_i_am_app') {\n      frontendHandlers = appHandlers;\n      frontendTools = appTools;\n    } else if (auth.frontend === 'koma') {\n      frontendHandlers = komaHandlers;\n      frontendTools = komaTools;\n    } else {"];
+const KOMA_READBODY = ["      payload = JSON.parse(await readBody(req));",
+  "      payload = JSON.parse(await readBody(req, auth.frontend === 'koma' ? MAX_KOMA_BODY_BYTES : MAX_BODY_BYTES));"];
+const KOMA_MAIN_IMPORT = ["import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, createNotesDiaryDomainTools, createWatchoutDomainTools, createLangDomainTools, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';\nimport { HEART_RATE_DEFAULT_PORT, createHeartRateIngestServer } from './heart_rate.mjs';\nimport { createRequestDiagnostics, createJsonlDiagnosticWriter } from './diagnostics.mjs';",
+  "import { createDomainClient, createDomainTools, createCoreRemember, createFoodTools, createStudyDomainTools, createHeartRateDomainTools, createLifeDigestDomainTools, createNotesDiaryDomainTools, createWatchoutDomainTools, createLangDomainTools, DomainToolInputError, WEB_DOMAIN_TOOLS } from './domain_tools.mjs';\nimport { HEART_RATE_DEFAULT_PORT, createHeartRateIngestServer } from './heart_rate.mjs';\nimport { createRequestDiagnostics, createJsonlDiagnosticWriter } from './diagnostics.mjs';\nimport { createKomaSyncTools, KomaSyncInputError } from './koma_sync_tools.mjs';\nimport { openLangStore, langMergeKomaSnapshot } from './lang_tools.mjs';"];
+const KOMA_MAIN_WIRE_BEFORE = "  if (lang) {\n    const appLang = lang.forFrontend('here_i_am_app');\n    for (const tool of appLang.tools) if (!appTools.some(item => item.name === tool.name)) appTools.push(tool);\n    Object.assign(appHandlers, appLang.handlers);\n  }\n  const origins = new Set([...allowedOrigins, oauth.issuer, ...(chatgptEnabled ? [CHATGPT_ORIGIN] : [])]);";
+const KOMA_MAIN_WIRE_AFTER = "  if (lang) {\n    const appLang = lang.forFrontend('here_i_am_app');\n    for (const tool of appLang.tools) if (!appTools.some(item => item.name === tool.name)) appTools.push(tool);\n    Object.assign(appHandlers, appLang.handlers);\n  }\n  // K1: Koma sync hub frontend (device-snapshot store + inline merge into the lang ledger).\n  const komaSync = lang ? createKomaSyncTools({\n    langDir: lang.config.lang_dir, now,\n    mapError: error => error instanceof KomaSyncInputError ? new DomainToolInputError(error.message) : error,\n    onSnapshot: snap => {\n      const store = openLangStore(lang.config.lang_dir);\n      const doc = store.load(), before = JSON.stringify(doc);\n      langMergeKomaSnapshot(doc, snap);\n      if (JSON.stringify(doc) !== before) store.save(doc);\n    },\n  }) : null;\n  const komaTools = komaSync ? [...komaSync.tools] : [];\n  const komaHandlers = komaSync ? { ...komaSync.handlers } : {};\n  const origins = new Set([...allowedOrigins, oauth.issuer, ...(chatgptEnabled ? [CHATGPT_ORIGIN] : [])]);";
+const KOMA_LEGACY_WIRE_BEFORE = "  if (langTools) {\n    const appLang = langTools.forFrontend('here_i_am_app');\n    for (const tool of appLang.tools) if (!appTools.some(item => item.name === tool.name)) appTools.push(tool);\n    Object.assign(appHandlers, appLang.handlers);\n  }\n  const origins = new Set([...allowedOrigins, oauth.issuer, ...(chatgptEnabled ? [CHATGPT_ORIGIN] : [])]);";
+const KOMA_LEGACY_WIRE_AFTER = "  if (langTools) {\n    const appLang = langTools.forFrontend('here_i_am_app');\n    for (const tool of appLang.tools) if (!appTools.some(item => item.name === tool.name)) appTools.push(tool);\n    Object.assign(appHandlers, appLang.handlers);\n  }\n  // K1: Koma sync hub frontend (device-snapshot store + inline merge into the lang ledger).\n  const komaSync = langTools ? createKomaSyncTools({\n    langDir: langTools.config.lang_dir, now,\n    onSnapshot: snap => {\n      const store = openLangStore(langTools.config.lang_dir);\n      const doc = store.load(), before = JSON.stringify(doc);\n      langMergeKomaSnapshot(doc, snap);\n      if (JSON.stringify(doc) !== before) store.save(doc);\n    },\n  }) : null;\n  const komaTools = komaSync ? [...komaSync.tools] : [];\n  const komaHandlers = komaSync ? { ...komaSync.handlers } : {};\n  const origins = new Set([...allowedOrigins, oauth.issuer, ...(chatgptEnabled ? [CHATGPT_ORIGIN] : [])]);";
+const KOMA_PATCHES = {
+  mainline: {
+    server: [KOMA_MAIN_IMPORT, KOMA_BODY_LIMIT, [KOMA_MAIN_WIRE_BEFORE, KOMA_MAIN_WIRE_AFTER], KOMA_DISPATCH, KOMA_READBODY],
+    oauth: [KOMA_OAUTH_CALLBACKS], mcp: [], writeback: [], diagnostics: [
+      ["  if (frontend === 'here_i_am_app') return 'here_i_am_app';\n", "  if (frontend === 'here_i_am_app') return 'here_i_am_app';\n  if (frontend === 'koma') return 'koma';\n"],
+      ["      base.callback_class = ['gemini_pattern', 'claude', 'chatgpt', 'antigravity', 'sesame', 'here_i_am_app', 'google_relay_other', 'other', 'absent']\n", "      base.callback_class = ['gemini_pattern', 'claude', 'chatgpt', 'antigravity', 'sesame', 'here_i_am_app', 'koma', 'google_relay_other', 'other', 'absent']\n"],
+    ],
+  },
+  legacy: {
+    server: [
+      ["const HERE = dirname(fileURLToPath(import.meta.url));",
+        KOMA_SOURCE.trimEnd()+"\n\n"+"const HERE = dirname(fileURLToPath(import.meta.url));"],
+      KOMA_BODY_LIMIT,
+      [KOMA_LEGACY_WIRE_BEFORE, KOMA_LEGACY_WIRE_AFTER],
+      KOMA_DISPATCH,
+      KOMA_READBODY,
+      [" && !(error instanceof LangInputError)) throw error;",
+        " && !(error instanceof LangInputError) && !(error instanceof KomaSyncInputError)) throw error;"],
+      ["|lang_[a-z_]+)(?::|$)/", "|lang_[a-z_]+|koma_sync_[a-z_]+)(?::|$)/"],
+      ["...WATCHOUT_TOOL_NAMES,...LANG_TOOL_NAMES].includes(name)",
+        "...WATCHOUT_TOOL_NAMES,...LANG_TOOL_NAMES,...KOMA_SYNC_TOOL_NAMES].includes(name)"],
+    ],
+    oauth: [KOMA_OAUTH_CALLBACKS], mcp: [], writeback: [], diagnostics: [
+      ["  if (frontend === 'here_i_am_app') return 'here_i_am_app';\n", "  if (frontend === 'here_i_am_app') return 'here_i_am_app';\n  if (frontend === 'koma') return 'koma';\n"],
+      ["      base.callback_class = ['gemini_pattern', 'claude', 'chatgpt', 'antigravity', 'sesame', 'here_i_am_app', 'google_relay_other', 'other', 'absent']\n", "      base.callback_class = ['gemini_pattern', 'claude', 'chatgpt', 'antigravity', 'sesame', 'here_i_am_app', 'koma', 'google_relay_other', 'other', 'absent']\n"],
+    ],
+  },
+};
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const git = args => execFileSync('git', args, {cwd:REPO_ROOT, windowsHide:true, maxBuffer:1024*1024});
 
@@ -1940,8 +2026,12 @@ export function constructCandidateSources({baselineCommit,baselineFiles,baseline
   const heartMain = applyPatches(studyMain,name,false,HEART_RATE_PATCHES.mainline);
   const notesMain = applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(heartMain,name,false,PROTOCOL_PATCHES.mainline),name,false,GEMINI_TOOLS_PATCHES.mainline),name,false,LIFE_DIGEST_PATCHES.mainline),name,false,EXPENSE_PATCHES.mainline),name,false,NOTES_PATCHES.mainline);
   const appMain = applyPatches(notesMain,name,false,APP_PATCHES.mainline);
-  assert.ok(applyPatches(appMain,name,false,WATCHOUT_M1_PATCHES.mainline).equals(current[name]),'unexpected current '+name+' source delta');
-  const reverseWatchoutMain = applyPatches(current[name],name,true,WATCHOUT_M1_PATCHES.mainline);
+  const watchoutMain = applyPatches(appMain,name,false,WATCHOUT_M1_PATCHES.mainline);
+  const langMain = applyPatches(watchoutMain,name,false,LANG_PATCHES.mainline);
+  assert.ok(applyPatches(langMain,name,false,KOMA_PATCHES.mainline).equals(current[name]),'unexpected current '+name+' source delta');
+  const reverseKomaMain = applyPatches(current[name],name,true,KOMA_PATCHES.mainline);
+  const reverseLangMain = applyPatches(reverseKomaMain,name,true,LANG_PATCHES.mainline);
+  const reverseWatchoutMain = applyPatches(reverseLangMain,name,true,WATCHOUT_M1_PATCHES.mainline);
   const reverseAppMain = applyPatches(reverseWatchoutMain,name,true,APP_PATCHES.mainline);
   assert.ok(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(reverseAppMain,name,true,NOTES_PATCHES.mainline),name,true,EXPENSE_PATCHES.mainline),name,true,LIFE_DIGEST_PATCHES.mainline),name,true,GEMINI_TOOLS_PATCHES.mainline),name,true,PROTOCOL_PATCHES.mainline),name,true,HEART_RATE_PATCHES.mainline),name,true,STUDY_PATCHES.mainline),name,true,FOOD_PATCHES.mainline),name,true,SESAME_PATCHES.mainline),name,true,SESAME_PROBE_PATCHES.mainline),name,true,ANTIGRAVITY_PATCHES.mainline),name,true,GEMINI_PATCHES.mainline),name,true,REGISTRY_PATCHES.mainline),name,true,FRONTEND_PATCHES.mainline),name,true).equals(represented),'reverse mainline patches must restore exact baseline');
   const path='i_remote_mcp/'+name+'.mjs';
@@ -1960,7 +2050,11 @@ export function constructCandidateSources({baselineCommit,baselineFiles,baseline
   files[path]=applyPatches(files[path],name,false,NOTES_PATCHES.legacy);
   files[path]=applyPatches(files[path],name,false,APP_PATCHES.legacy);
   files[path]=applyPatches(files[path],name,false,WATCHOUT_M1_PATCHES.legacy);
-  const reverseWatchoutLegacy = applyPatches(files[path],name,true,WATCHOUT_M1_PATCHES.legacy);
+  files[path]=applyPatches(files[path],name,false,LANG_PATCHES.legacy);
+  files[path]=applyPatches(files[path],name,false,KOMA_PATCHES.legacy);
+  const reverseKomaLegacy = applyPatches(files[path],name,true,KOMA_PATCHES.legacy);
+  const reverseLangLegacy = applyPatches(reverseKomaLegacy,name,true,LANG_PATCHES.legacy);
+  const reverseWatchoutLegacy = applyPatches(reverseLangLegacy,name,true,WATCHOUT_M1_PATCHES.legacy);
   const reverseAppLegacy = applyPatches(reverseWatchoutLegacy,name,true,APP_PATCHES.legacy);
   assert.ok(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(applyPatches(reverseAppLegacy,name,true,NOTES_PATCHES.legacy),name,true,EXPENSE_PATCHES.legacy),name,true,LIFE_DIGEST_PATCHES.legacy),name,true,GEMINI_TOOLS_PATCHES.legacy),name,true,PROTOCOL_PATCHES.legacy),name,true,HEART_RATE_PATCHES.legacy),name,true,STUDY_PATCHES.legacy),name,true,FOOD_PATCHES.legacy),name,true,SESAME_PATCHES.legacy),name,true,SESAME_PROBE_PATCHES.legacy),name,true,ANTIGRAVITY_PATCHES.legacy),name,true,GEMINI_PATCHES.legacy),name,true,REGISTRY_PATCHES.legacy),name,true,FRONTEND_PATCHES.legacy),name,true).equals(baselineFiles[path]),'reverse patch must restore exact source bytes');
  }

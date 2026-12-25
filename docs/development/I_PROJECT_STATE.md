@@ -2,14 +2,16 @@
 
 本文件只写现状，供林埃（i）与各会话读取。2026-10-23 之前的逐日记录已移入 [历史归档](archive/I_PROJECT_STATE_HISTORY_20261023.md)，过程细节见 [DEVLOG](../../DEVLOG.md)，总指挥规则和计划见 [总指挥交接](handoffs/COMMANDER_HANDOFF_20261022.md)。
 
-## 当前状态（2026-12-20）
+## 当前状态（2026-12-25）
+
+- L1 语言知识库 + K1 Koma 同步中枢源码候选完成（未部署）：`lang_log`/`lang_review`/`lang_review_log` 三工具 + `i_context` 复习热注入，`lang.json` 开关，**对全部已接入前端开放**（claude/chatgpt/gemini/antigravity/sesame/app）；K1 新增 `koma` OAuth 前端与 `koma_sync_*` 四工具，把 Koma 设备快照存储 hosted 在 MCP、写入即内联合并进语言库（MCP 渠道实时串联，免桥接计划任务）。最新候选 `server.mjs` `92fb4ff2`、`oauth.mjs` `3afb55b9`（叠加 W2.6）。部署、App Dart 白名单接线、Koma 侧 `McpSyncClient` 待授权，见 [RELAY_20261225_l1-lang-koma](handoffs/RELAY_20261225_l1-lang-koma.md) 与 [同步传输调研](RESEARCH_20261225_koma-sync-transport.md)。
 
 - GPT-Live 新语音会话使用 gpt-live-1.2，保留原有模型选择偏好。账号权限与实际通话待验证。
 
 - Relay 可用 [只读冒烟脚本](../../tools/relay_scripts/smoke/hello.ps1) 核对 Windows PowerShell 5.1 环境和中文 JSON 输出。
 
 ### 生产
-- 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 Watch-out M2.5 `1a950837`；含 M2.6 每日体重账本 `weight_log`/`weight_trend`、三层动态计划/到期自动失效短期排期/私教台账 `watchout_plan` 及日程联动行前清点 `linked_event`+`lead_minutes` 的最新候选为 `server.mjs` `d1a2c612`、`oauth.mjs` `ac7106c4` 待热换；对齐真实作息的底稿与种子脚本已投递 Taildrop；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。
+- 备用机生产采用恢复版独立守护架构：主守护任务 `HereIAm-RestoredServices`（20 秒健康巡检、60 秒退避恢复）管理 Core（包装入口加载 `i_core`，`expense_entries` 已原地升级至 6 前端并保留运行水位）与 i MCP（已上线 Watch-out M2.5 `1a950837`；含 M2.6 每日体重账本 `weight_log`/`weight_trend`、三层动态计划/到期自动失效短期排期/私教台账 `watchout_plan` 及日程联动行前清点 `linked_event`+`lead_minutes` 的 W2.6 候选为 `server.mjs` `d1a2c612`、`oauth.mjs` `ac7106c4`；12-25 起最新候选为叠加 L1 语言知识库（全前端）+ K1 Koma 同步中枢的 `server.mjs` `92fb4ff2`、`oauth.mjs` `3afb55b9`、`diagnostics.mjs` `24ac2e4e`（koma 回调分类；mcp/writeback/i_memory_read 哈希不变），均待热换；对齐真实作息的底稿与种子脚本已投递 Taildrop；内置主监听、手机监听与心率监听）；`FeishuNotes-Mirror`、`FeishuTutor-Daily`、`HereIAm-LifeDigest`（`5caea261` 应用副本，含日/周/月/长期档案及跨天补记归属）作为独立计划任务运行。旧候选（`m23-fe05b900-20261128-03`）与旧摘要副本均保留作回滚锚点。
 - 手机端随身看护（Watch-out M2.6）与菜单整合已就绪：聊天右上角提供 `随身林埃` 直达与 `声音与朗读` 二级快捷面板（`兴趣` 迁入 `生活空间`），`生活空间 → 健康` 顶部提供每日体重与 30 日趋势卡片，看板展示进行中训练单、私教进度与阶段排期、行前装备清点及情境教训面板；MOSS Live 1.1 `call_timer` 真秒表与 `active_workout` 锚点防长通话失忆，Android 日志落盘至应用专属外部目录支持 Release 包 ADB 直读。
 - i MCP 现有工具：上下文与记忆（`i_context` 含 `today_watchout` 热注入、`i_chat_turn` 含 `due_watchout` 到点提醒、`i_recall`、`i_remember`）、一日大纲/动态计划/私教台账与情境教训（`watchout_today`、`watchout_item`、`watchout_plan`、`watchout_lesson`）、每日体重（`weight_log` 含 `update_latest/void_latest`、`weight_trend`）、饮食（`food_log` 含 `update_latest/void_latest`、`food_day`）、记账（`expense_log` 含 `update_latest/void_latest`、`expense_day`）、心率（`heart_rate`）、学习（`study_*`）、生活摘要/待办/长期档案（`life_digest`、`life_todo` 含增删改重开撤回、`life_profile`）、飞书笔记与日记追加删改（`notes_recent`、`notes_search`、`notes_read`、`notes_append`）。Sesame 已开放全套读写工具，手机端 `here_i_am_app` 开放只读查询 `i_query` 与受控领域写入 `i_action`。
 - 前端：claude_web、chatgpt_web、gemini_web、antigravity、sesame 都已与 Core 配对。Claude、ChatGPT、Antigravity、Sesame 真人验收通过；Gemini 能添加，但对话里工具调用不生效，用户 10-24 决定不再跟进。
@@ -30,6 +32,8 @@
 - 换候选后，旧会话里的 i 连接器会报 Bad Gateway，需开新会话确认。
 
 ### 最近完成
+- 12-25 K1 Koma 同步中枢（MCP 侧）+ 语言工具全前端开放（源码候选，未部署）：语言工具扩到全部六前端；新增 `koma` OAuth 前端（回环回调口令配对）与 `koma_sync_status/list/read/write`，把 Koma 设备快照存储 hosted 在 MCP（sha 乐观并发、≤1MB、schema 1），写入即内联合并进 lang ledger，MCP 渠道实时串联免桥接计划任务；koma 前端体限单独 2MB。Koma `GitHubSyncService` 已有 `client_factory` 注入，换 MCP 传输可全复用同步逻辑（见同步传输调研）。候选 server `92fb4ff2`/oauth `3afb55b9`/diagnostics `24ac2e4e`，koma 7/7、lang+候选 27/27、全套 347 项 0 失败。Koma 侧 `McpSyncClient`+设置渠道切换为下一步。未 commit/push、未触碰生产。
+- 12-25 L1 语言知识库 + Koma 桥接（源码候选，未部署）：聊天随口记生词/短语/语法点（`lang_log`），开场 `i_context` 自动注入待复习词句让 AI 自然带入（`lang_review` + coaching），`lang_review_log` 按 used/recognized/forgot 更新 Leitner 排期（1/2/4/7/15/30/60/120 天）；复习不改 `updated_at` 防覆盖 Koma 闪卡进度。Koma 调研确认其同步合并任意 `devices/*.json` 快照，`tools/lang_bridge/` 伪装虚拟 Koma 设备实现收藏↔语言库双向打通（零 Koma 代码改动，私有仓库校验、指纹去重）。lang 13/13、bridge 4/4。未 commit/push、未触碰生产。
 - 12-19 修复到点提醒/来电不开 App 不送达（`codex/reminder-delivery-20261219`，基线 `origin/v3-lab` 910e2ea0，独立 worktree）：根因是提醒只靠三星会冻结的 Dart alarm isolate 与后台被杀的 while-in-use 前台服务，manifest 声明的原生定时通知接收器从未被 `zonedSchedule` 接上，闹钟回调全用 release 被抑制的 debugPrint 且来电无论成败都标 done。修复：`NotificationService.scheduleReminderNotification` 用原生 `zonedSchedule` 在 dueAt+45s 宽限期排 OS 通知（来电 fullScreenIntent），创建提醒即接上，标 done 时集中取消兜底防重复、失败保留 pending 到点必达；`setupLogger` 仅在 `isReady` 后置位可重试，闹钟回调改文件日志；来电仅真正送达才标 done。39 项测试全过、改动文件 analyze 退出码 0。健康提醒等周期 tick 的前台服务常驻类型解耦/自启（第2点）涉活跃语音路径与历史崩溃，需真机后台长时观测单独评估，本轮未改。未合入 v3-lab、未装机（待授权）；主目录旧基线 WIP 未触碰。
 - 12-16 修复纯文字聊天无回复（`codex/no-reply-fix-20261216`，基线 `origin/v3-lab` 83d55c41，独立 worktree）：真机日志证实模型猜字段名调 `watchout_lesson(add)` 反复 invalid_request 烧满 20 回合 loopDetection，且 thought 通道 `<visible_reply>` 回复被只读 textOutput 的恢复逻辑静默丢弃。修复：权威工具 schema 与四处提示词明确 add 必填 trigger+advice（防死循环，覆盖全语音引擎与文字聊天）；`PersonaReplySanitizer.extractVisibleReplyBlock` + `CompanionAgent` 改读 thought 标记块兜底恢复。76 项测试全过、6 文件 analyze 退出码 0；已按用户授权 hereIAmV3 release 覆盖安装到手机（RFCWC01PBKK），真机端到端回复待实测。主目录旧基线 WIP 原样保留。
 - 12-12 CI 自检（修复在 `codex/ci-green-20261212`，待合入 `v3-lab`）：`v3-lab` 的 CI run `48834846005` 两个 job 红，均非本轮语音改动引入——白板 job 是「已保存」等待真实时间预算只有 500ms 的时序 flaky（已放宽到 2s），Windows job 是 runner 缺 unzip 导致 Flutter SDK 未装上（已在 job 前补 unzip 步骤）。复验 run `48844014007` 两个 job 均转绿（白板 1348 例全过；Windows 构建、4 个集成测试、31 项文件锁测试全过），整轮 10 个 job 全部 success，L1/L2 全绿。已按用户授权合入 `v3-lab`（远端快进到 `6ee22e9a`），新 CI run `48919257885` 收尾 success、10 个 job 全绿，修复在集成分支上确认生效。
@@ -45,6 +49,7 @@
 - 更早（10-22 至 11-03）：A1–A4 维护工具与 watcher、C1 来源标签、D1–D4 前端身份、D2 Sesame、F1 飞书学习导师、S1 床头哨兵、N1/N2 食物记录、三科每日学习流程，均已合并，过程见 DEVLOG。
 
 ### 进行中
+- L1+K1 部署待授权：备用机建语言目录 + `lang.json`、热换候选 `92fb4ff2`/`3afb55b9`/`24ac2e4e`（会一并带入待热换的 W2.6）；MCP 渠道下 Koma 同步实时内联，无需 `HereIAm-LangBridge` 计划任务（GitHub 渠道仍可用桥接件）。App 语音链路需 Dart `i_query`/`i_action` 白名单加 lang 三工具后装机。**Koma 侧已完成并推送 GitHub `fd204eb`**：`McpSyncClient`（6 方法接口）+ 回环 OAuth 配对 + 设置页「同步渠道：林埃 MCP / GitHub」切换，经 `client_factory` 注入复用同步逻辑；备用机部署后即可切渠道配对联调。
 - 手机 App 仍是 2026-11-08 那次安装（基于 426d95cb 加通话页修复，不含其后合入的 #110 及更晚改动）。当前 `v3-lab` 比那次安装多 66 个提交，包括设置瘦身、去 DiceBear、账本来源标签、`i_query`、GPT-Live 委托和 M2 摘要；这些都还没装进手机。
 - 2026-12-07 本地未提交：全双工可在 GPT-Live 1.1、Gemini Live 4、MOSS Live 之间切换，人设按三家字段分开注入；设置页已修窄屏下拉溢出、加「测试连接」自检和 Gemini 音色选择。用户已装上这一版（12-08 用专用脚本覆盖安装，versionCode 113 / 1.0.30），但 Gemini / MOSS 两次尝试都没接通。12-08 自检拿到 `HTTP 402`，说明握手已到服务端、被计费/配额层拒绝（密钥有效，但账户余额、套餐或配额不覆盖这次连接），需到对应控制台核对余额与已开通的模型；自检已按状态码分类并附服务端响应体。12-11 换 key、给 MOSS 充值后 402 消失，自检两家都通过。
 - 2026-12-12 MOSS 音色实测（未提交、已装包）：用户问能不能给 MOSS 设男声。自检加 5 次字段试探——`voice_id` / `voice` / `speaker` @ `moss-live-1.0`，以及 `moss-live-1.1` 的基线与 `voice_id`。结果 1.0 三个字段名与 1.1 的 `voice_id` 全被 `invalid_public_request` 拒掉，**MOSS-Live 音色确认由模型固定、换不了男声**；想换男声走 Gemini 预置音色（设置里已有选择器）。附带发现 `moss-live-1.1` 对本账户可用（基线通过），App 仍在用 1.0，待定是否切换。analyze 退出码 0，85 项单测通过，APK SHA-256 `7C9E38C2C69A468D3158E1D55ADDC007D8C98AEE29BBF927539A10F381967D34`。

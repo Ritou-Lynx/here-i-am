@@ -5,6 +5,7 @@ import { HeartRateInputError, HEART_RATE_TOOLS, createHeartRateStore, createHear
 import { LifeDigestInputError, createLifeDigest } from './life_digest.mjs';
 import { NotesDiaryInputError, NOTES_DIARY_TOOLS, createNotesDiaryTools, loadNotesDiaryConfig } from './notes_diary_tools.mjs';
 import { WatchoutInputError, WATCHOUT_TOOLS, createWatchoutTools } from './watchout_tools.mjs';
+import { LangInputError, LANG_TOOLS, createLangTools } from './lang_tools.mjs';
 
 export class DomainToolInputError extends Error {}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -355,6 +356,12 @@ export function createNotesDiaryDomainTools({stateDir, now = () => Date.now(), r
 export { WATCHOUT_TOOLS };
 export function createWatchoutDomainTools({stateDir, now = () => Date.now()} = {}) {
   return createWatchoutTools({stateDir, now, mapError:error => error instanceof WatchoutInputError ? new DomainToolInputError(error.message) : error});
+}
+
+// L1: language knowledge base (chat-born words/phrases/grammar + due-review coaching), enabled by <stateDir>/lang.json.
+export { LANG_TOOLS };
+export function createLangDomainTools({stateDir, now = () => Date.now()} = {}) {
+  return createLangTools({stateDir, now, mapError:error => error instanceof LangInputError ? new DomainToolInputError(error.message) : error});
 }
 
 export const CORE_REMEMBER_TOOL = {

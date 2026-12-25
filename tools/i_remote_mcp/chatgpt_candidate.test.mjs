@@ -253,9 +253,9 @@ test('callback shape candidate preserves six-file closure, exact diagnostics byt
 test('N2b food patches change only the server candidate hash and reject source drift', () => {
  const {files,manifest}=constructCandidateSources(input);
  const pinned={
-  'i_remote_mcp/server.mjs':'d1a2c612c18086c9eb92d61525abc9db198f59f5bb00e3ff2fafb154a8067de8', // W2.6 weight ledger, editable plan/overrides/PT & event-linked lessons
-  'i_remote_mcp/oauth.mjs':'ac7106c4bdb4444ea384b1a2bcb99a5e9f676aa2665800046193e86355985245', // W1 watchout M1
-  'i_remote_mcp/diagnostics.mjs':'1aab8df70a2f5e1c6fd9a6ed22b6d1ec90b9253d6c3d14f726cfa11825917064', // A1 app frontend
+  'i_remote_mcp/server.mjs':'92fb4ff2bfcec13ed2802ec17154c6ea39e2a446c5ffa379e859f95336409206', // K1 Koma sync hub + L1 language knowledge base, all connected frontends
+  'i_remote_mcp/oauth.mjs':'3afb55b9c9c48d26c783e2211e532016a67e7bc62ef1ebdacbc49f2fb7e39b17', // K1 koma frontend loopback callback
+  'i_remote_mcp/diagnostics.mjs':'24ac2e4e2defaa473f22f64eea929b6ec0ecbf8df829981ac28243d0d14fcd02', // A1 app + K1 koma callback class
   'i_remote_mcp/mcp.mjs':'838810b234c1750ca92770aa61d6c6fadb70dfdf6d90f4a02a146f5d3be9f046', // + MCP 2025-11-25
   'i_remote_mcp/writeback.mjs':'a7a6f95d05c9d2028e66d7ca052cf0c8b2482b494905d5b848a8f066123ddfb3', // D2b sesame
   'i_memory/i_memory_read.mjs':'cee185180b825a141b645a12ab1f1812a61b9eb7462c347465b7ac4449af4e28',
