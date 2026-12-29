@@ -61,10 +61,7 @@ int watchoutLogicalMinutes(int hour, int minute) {
   if (raw == null) return null;
   final match = _hhmmRe.firstMatch(raw.trim());
   if (match == null) return null;
-  return (
-    hour: int.parse(match.group(1)!),
-    minute: int.parse(match.group(2)!),
-  );
+  return (hour: int.parse(match.group(1)!), minute: int.parse(match.group(2)!));
 }
 
 /// Returns logical minutes for `HH:MM` or `null` if invalid.
@@ -146,8 +143,8 @@ String? resolveWatchoutTimeExpr(
     offsetMinutes = hours * 60 + mins;
     if (match.group(2) == '-') offsetMinutes = -offsetMinutes;
   }
-  final total = ((base.hour * 60 + base.minute + offsetMinutes) % 1440 + 1440) %
-      1440;
+  final total =
+      ((base.hour * 60 + base.minute + offsetMinutes) % 1440 + 1440) % 1440;
   final hh = (total ~/ 60).toString().padLeft(2, '0');
   final mm = (total % 60).toString().padLeft(2, '0');
   return '$hh:$mm';
@@ -182,10 +179,10 @@ WatchoutTier parseWatchoutTier(
 }
 
 String watchoutTierToString(WatchoutTier tier) => switch (tier) {
-      WatchoutTier.a => 'A',
-      WatchoutTier.b => 'B',
-      WatchoutTier.c => 'C',
-    };
+  WatchoutTier.a => 'A',
+  WatchoutTier.b => 'B',
+  WatchoutTier.c => 'C',
+};
 
 WatchoutDisturbMode parseWatchoutDisturbMode(Object? raw) {
   switch (raw?.toString().trim().toLowerCase()) {
@@ -228,10 +225,7 @@ Set<String> parseRecordedMealsFromFoodDay(Map<String, dynamic> json) {
 }
 
 class WatchoutAnchorSnapshot {
-  const WatchoutAnchorSnapshot({
-    required this.time,
-    this.source,
-  });
+  const WatchoutAnchorSnapshot({required this.time, this.source});
 
   final String time;
   final String? source;
@@ -250,9 +244,9 @@ class WatchoutAnchorSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'time': time,
-        if (source != null) 'source': source,
-      };
+    'time': time,
+    if (source != null) 'source': source,
+  };
 }
 
 class WatchoutModeSnapshot {
@@ -303,11 +297,11 @@ class WatchoutModeSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'current': current.name,
-        if (untilIso != null) 'until': untilIso,
-        if (updatedAtIso != null) 'updated_at': updatedAtIso,
-        if (note != null) 'note': note,
-      };
+    'current': current.name,
+    if (untilIso != null) 'until': untilIso,
+    if (updatedAtIso != null) 'updated_at': updatedAtIso,
+    if (note != null) 'note': note,
+  };
 }
 
 class WatchoutCapsSnapshot {
@@ -328,10 +322,7 @@ class WatchoutCapsSnapshot {
         raw['daily_proactive'],
         kWatchoutDefaultDailyProactiveCap,
       ),
-      dayCalls: _nonNegativeInt(
-        raw['day_calls'],
-        kWatchoutDefaultDayCallCap,
-      ),
+      dayCalls: _nonNegativeInt(raw['day_calls'], kWatchoutDefaultDayCallCap),
       nightCalls: _nonNegativeInt(
         raw['night_calls'],
         kWatchoutDefaultNightCallCap,
@@ -340,10 +331,10 @@ class WatchoutCapsSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'daily_proactive': dailyProactive,
-        'day_calls': dayCalls,
-        'night_calls': nightCalls,
-      };
+    'daily_proactive': dailyProactive,
+    'day_calls': dayCalls,
+    'night_calls': nightCalls,
+  };
 }
 
 class WatchoutOutlineItemSnapshot {
@@ -361,6 +352,7 @@ class WatchoutOutlineItemSnapshot {
     this.category = 'other',
     this.absenceCheck,
     this.notes,
+    this.critical = false,
     this.subItems = const [],
     this.status = 'pending',
     this.dueState = 'upcoming',
@@ -382,6 +374,7 @@ class WatchoutOutlineItemSnapshot {
   final String category;
   final String? absenceCheck;
   final String? notes;
+  final bool critical;
   final List<String> subItems;
   final String status;
   final String dueState;
@@ -411,11 +404,13 @@ class WatchoutOutlineItemSnapshot {
       category: category,
       absenceCheck: absenceCheck,
       notes: notes,
+      critical: critical,
       subItems: subItems,
       status: status ?? this.status,
       dueState: dueState ?? this.dueState,
-      snoozeUntilIso:
-          clearSnoozeUntil ? null : (snoozeUntilIso ?? this.snoozeUntilIso),
+      snoozeUntilIso: clearSnoozeUntil
+          ? null
+          : (snoozeUntilIso ?? this.snoozeUntilIso),
       note: note ?? this.note,
       updatedAtIso: updatedAtIso ?? this.updatedAtIso,
     );
@@ -437,6 +432,7 @@ class WatchoutOutlineItemSnapshot {
       category: _nullableString(json['category']) ?? 'other',
       absenceCheck: _nullableString(json['absence_check']),
       notes: _nullableString(json['notes']),
+      critical: json['critical'] == true,
       subItems: _stringList(json['sub_items']),
       status: _nullableString(json['status']) ?? 'pending',
       dueState: _nullableString(json['due_state']) ?? 'upcoming',
@@ -447,26 +443,27 @@ class WatchoutOutlineItemSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'kind': kind,
-        'title': title,
-        'tier': watchoutTierToString(tier),
-        if (maxLevel != null) 'max_level': maxLevel,
-        if (time != null) 'time': time,
-        if (windowEnd != null) 'window_end': windowEnd,
-        if (timeExpr != null) 'time_expr': timeExpr,
-        if (windowEndExpr != null) 'window_end_expr': windowEndExpr,
-        if (days != null) 'days': days,
-        'category': category,
-        if (absenceCheck != null) 'absence_check': absenceCheck,
-        if (notes != null) 'notes': notes,
-        'sub_items': subItems,
-        'status': status,
-        'due_state': dueState,
-        if (snoozeUntilIso != null) 'snooze_until': snoozeUntilIso,
-        if (note != null) 'note': note,
-        if (updatedAtIso != null) 'updated_at': updatedAtIso,
-      };
+    'id': id,
+    'kind': kind,
+    'title': title,
+    'tier': watchoutTierToString(tier),
+    if (maxLevel != null) 'max_level': maxLevel,
+    if (time != null) 'time': time,
+    if (windowEnd != null) 'window_end': windowEnd,
+    if (timeExpr != null) 'time_expr': timeExpr,
+    if (windowEndExpr != null) 'window_end_expr': windowEndExpr,
+    if (days != null) 'days': days,
+    'category': category,
+    if (absenceCheck != null) 'absence_check': absenceCheck,
+    if (notes != null) 'notes': notes,
+    'critical': critical,
+    'sub_items': subItems,
+    'status': status,
+    'due_state': dueState,
+    if (snoozeUntilIso != null) 'snooze_until': snoozeUntilIso,
+    if (note != null) 'note': note,
+    if (updatedAtIso != null) 'updated_at': updatedAtIso,
+  };
 }
 
 class WatchoutRuleSnapshot {
@@ -532,20 +529,20 @@ class WatchoutRuleSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'kind': kind,
-        'title': title,
-        'tier': watchoutTierToString(tier),
-        if (maxLevel != null) 'max_level': maxLevel,
-        if (days != null) 'days': days,
-        if (trigger != null) 'trigger': trigger,
-        if (advice != null) 'advice': advice,
-        if (intervalMinutes != null) 'interval_minutes': intervalMinutes,
-        if (every != null) 'every': every,
-        if (notes != null) 'notes': notes,
-        'sub_items': subItems,
-        'enabled': enabled,
-      };
+    'id': id,
+    'kind': kind,
+    'title': title,
+    'tier': watchoutTierToString(tier),
+    if (maxLevel != null) 'max_level': maxLevel,
+    if (days != null) 'days': days,
+    if (trigger != null) 'trigger': trigger,
+    if (advice != null) 'advice': advice,
+    if (intervalMinutes != null) 'interval_minutes': intervalMinutes,
+    if (every != null) 'every': every,
+    if (notes != null) 'notes': notes,
+    'sub_items': subItems,
+    'enabled': enabled,
+  };
 }
 
 class WatchoutTempItemSnapshot {
@@ -594,8 +591,9 @@ class WatchoutTempItemSnapshot {
       dueAtIso: dueAtIso,
       dueState: dueState ?? this.dueState,
       triggerEvent: triggerEvent,
-      snoozeUntilIso:
-          clearSnoozeUntil ? null : (snoozeUntilIso ?? this.snoozeUntilIso),
+      snoozeUntilIso: clearSnoozeUntil
+          ? null
+          : (snoozeUntilIso ?? this.snoozeUntilIso),
       note: note ?? this.note,
       createdAtIso: createdAtIso,
       updatedAtIso: updatedAtIso ?? this.updatedAtIso,
@@ -620,19 +618,19 @@ class WatchoutTempItemSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'kind': kind,
-        'tier': watchoutTierToString(tier),
-        'status': status,
-        if (dueAtIso != null) 'due_at': dueAtIso,
-        'due_state': dueState,
-        if (triggerEvent != null) 'trigger_event': triggerEvent,
-        if (snoozeUntilIso != null) 'snooze_until': snoozeUntilIso,
-        if (note != null) 'note': note,
-        if (createdAtIso != null) 'created_at': createdAtIso,
-        if (updatedAtIso != null) 'updated_at': updatedAtIso,
-      };
+    'id': id,
+    'title': title,
+    'kind': kind,
+    'tier': watchoutTierToString(tier),
+    'status': status,
+    if (dueAtIso != null) 'due_at': dueAtIso,
+    'due_state': dueState,
+    if (triggerEvent != null) 'trigger_event': triggerEvent,
+    if (snoozeUntilIso != null) 'snooze_until': snoozeUntilIso,
+    if (note != null) 'note': note,
+    if (createdAtIso != null) 'created_at': createdAtIso,
+    if (updatedAtIso != null) 'updated_at': updatedAtIso,
+  };
 }
 
 const Map<String, String> kWatchoutPackageLabels = {
@@ -678,10 +676,7 @@ class WatchoutResolvedLeadTime {
     );
   }
 
-  Map<String, dynamic> toJson() => {
-        'lead_minutes': leadMinutes,
-        'time': time,
-      };
+  Map<String, dynamic> toJson() => {'lead_minutes': leadMinutes, 'time': time};
 }
 
 class WatchoutLessonSnapshot {
@@ -784,25 +779,24 @@ class WatchoutLessonSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'trigger': trigger,
-        'advice': advice,
-        'category': category,
-        'app_packages': appPackages,
-        'cooldown_minutes': cooldownMinutes,
-        if (time != null) 'time': time,
-        if (resolvedTime != null) 'resolved_time': resolvedTime,
-        if (days != null) 'days': days,
-        'applies_today': appliesToday,
-        'enabled': enabled,
-        if (linkedEvent != null) 'linked_event': linkedEvent,
-        if (leadMinutes.isNotEmpty) 'lead_minutes': leadMinutes,
-        if (resolvedLeadTimes.isNotEmpty)
-          'resolved_lead_times':
-              resolvedLeadTimes.map((e) => e.toJson()).toList(),
-        if (matchedEventTitle != null) 'matched_event_title': matchedEventTitle,
-        if (matchedEventTime != null) 'matched_event_time': matchedEventTime,
-      };
+    'id': id,
+    'trigger': trigger,
+    'advice': advice,
+    'category': category,
+    'app_packages': appPackages,
+    'cooldown_minutes': cooldownMinutes,
+    if (time != null) 'time': time,
+    if (resolvedTime != null) 'resolved_time': resolvedTime,
+    if (days != null) 'days': days,
+    'applies_today': appliesToday,
+    'enabled': enabled,
+    if (linkedEvent != null) 'linked_event': linkedEvent,
+    if (leadMinutes.isNotEmpty) 'lead_minutes': leadMinutes,
+    if (resolvedLeadTimes.isNotEmpty)
+      'resolved_lead_times': resolvedLeadTimes.map((e) => e.toJson()).toList(),
+    if (matchedEventTitle != null) 'matched_event_title': matchedEventTitle,
+    if (matchedEventTime != null) 'matched_event_time': matchedEventTime,
+  };
 }
 
 class WatchoutActiveWorkout {
@@ -830,8 +824,9 @@ class WatchoutActiveWorkout {
 
   static WatchoutActiveWorkout? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
-    final map =
-        raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+    final map = raw is Map<String, dynamic>
+        ? raw
+        : Map<String, dynamic>.from(raw);
     final sessionId = _nullableString(map['session_id']) ?? '';
     final title = _nullableString(map['title']) ?? '';
     if (sessionId.isEmpty && title.isEmpty) return null;
@@ -853,16 +848,16 @@ class WatchoutActiveWorkout {
   }
 
   Map<String, dynamic> toJson() => {
-        'session_id': sessionId,
-        'title': title,
-        if (focusNote != null) 'focus_note': focusNote,
-        'progress_summary': progressSummary,
-        if (nextPrompt != null) 'next_prompt': nextPrompt,
-        'total_steps': totalSteps,
-        'completed_steps': completedSteps,
-        'current_step_index': currentStepIndex,
-        'current_set': currentSet,
-      };
+    'session_id': sessionId,
+    'title': title,
+    if (focusNote != null) 'focus_note': focusNote,
+    'progress_summary': progressSummary,
+    if (nextPrompt != null) 'next_prompt': nextPrompt,
+    'total_steps': totalSteps,
+    'completed_steps': completedSteps,
+    'current_step_index': currentStepIndex,
+    'current_set': currentSet,
+  };
 }
 
 class WatchoutPtSummary {
@@ -892,8 +887,9 @@ class WatchoutPtSummary {
 
   static WatchoutPtSummary? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
-    final map =
-        raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+    final map = raw is Map<String, dynamic>
+        ? raw
+        : Map<String, dynamic>.from(raw);
     if (map['configured'] == false) {
       return null;
     }
@@ -913,35 +909,38 @@ class WatchoutPtSummary {
       packageName: _nullableString(json['package_name']),
       totalSessions: total,
       completedSessions: completed,
-      remainingSessions:
-          _nonNegativeInt(json['remaining_sessions'], fallbackRemaining),
+      remainingSessions: _nonNegativeInt(
+        json['remaining_sessions'],
+        fallbackRemaining,
+      ),
       costPerSessionCny: _doubleOrNull(json['cost_per_session_cny']),
       cycleNote: _nullableString(json['cycle_note']),
       nextSuggestedType: _nullableString(json['next_suggested_type']),
-      latestSessionFocus: _nullableString(json['latest_session_focus']) ??
+      latestSessionFocus:
+          _nullableString(json['latest_session_focus']) ??
           _nullableString(latestMap?['coach_focus']),
-      latestSessionDate: _nullableString(json['latest_session_date']) ??
+      latestSessionDate:
+          _nullableString(json['latest_session_date']) ??
           _nullableString(latestMap?['date']),
-      latestHomework: _nullableString(json['latest_homework']) ??
+      latestHomework:
+          _nullableString(json['latest_homework']) ??
           _nullableString(latestMap?['homework']),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'configured': true,
-        if (packageName != null) 'package_name': packageName,
-        'total_sessions': totalSessions,
-        'completed_sessions': completedSessions,
-        'remaining_sessions': remainingSessions,
-        if (costPerSessionCny != null)
-          'cost_per_session_cny': costPerSessionCny,
-        if (cycleNote != null) 'cycle_note': cycleNote,
-        if (nextSuggestedType != null) 'next_suggested_type': nextSuggestedType,
-        if (latestSessionFocus != null)
-          'latest_session_focus': latestSessionFocus,
-        if (latestSessionDate != null) 'latest_session_date': latestSessionDate,
-        if (latestHomework != null) 'latest_homework': latestHomework,
-      };
+    'configured': true,
+    if (packageName != null) 'package_name': packageName,
+    'total_sessions': totalSessions,
+    'completed_sessions': completedSessions,
+    'remaining_sessions': remainingSessions,
+    if (costPerSessionCny != null) 'cost_per_session_cny': costPerSessionCny,
+    if (cycleNote != null) 'cycle_note': cycleNote,
+    if (nextSuggestedType != null) 'next_suggested_type': nextSuggestedType,
+    if (latestSessionFocus != null) 'latest_session_focus': latestSessionFocus,
+    if (latestSessionDate != null) 'latest_session_date': latestSessionDate,
+    if (latestHomework != null) 'latest_homework': latestHomework,
+  };
 }
 
 class WatchoutOverrideSummary {
@@ -970,12 +969,12 @@ class WatchoutOverrideSummary {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        if (startDate != null) 'start_date': startDate,
-        if (endDate != null) 'end_date': endDate,
-        if (days != null) 'days': days,
-      };
+    'id': id,
+    'title': title,
+    if (startDate != null) 'start_date': startDate,
+    if (endDate != null) 'end_date': endDate,
+    if (days != null) 'days': days,
+  };
 }
 
 class WatchoutWeightSummary {
@@ -995,8 +994,9 @@ class WatchoutWeightSummary {
 
   static WatchoutWeightSummary? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
-    final map =
-        raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+    final map = raw is Map<String, dynamic>
+        ? raw
+        : Map<String, dynamic>.from(raw);
     final summary = WatchoutWeightSummary.fromJson(map);
     if (summary.todayKg == null &&
         summary.latestKg == null &&
@@ -1019,12 +1019,12 @@ class WatchoutWeightSummary {
   }
 
   Map<String, dynamic> toJson() => {
-        if (todayKg != null) 'today_kg': todayKg,
-        if (latestKg != null) 'latest_kg': latestKg,
-        if (latestDate != null) 'latest_date': latestDate,
-        if (deltaVsPrevKg != null) 'delta_vs_prev_kg': deltaVsPrevKg,
-        if (avg7dKg != null) 'avg_7d_kg': avg7dKg,
-      };
+    if (todayKg != null) 'today_kg': todayKg,
+    if (latestKg != null) 'latest_kg': latestKg,
+    if (latestDate != null) 'latest_date': latestDate,
+    if (deltaVsPrevKg != null) 'delta_vs_prev_kg': deltaVsPrevKg,
+    if (avg7dKg != null) 'avg_7d_kg': avg7dKg,
+  };
 }
 
 class WatchoutTodaySnapshot {
@@ -1096,8 +1096,9 @@ class WatchoutTodaySnapshot {
       items: items ?? this.items,
       caps: caps,
       activeLessons: activeLessons,
-      activeWorkout:
-          clearActiveWorkout ? null : (activeWorkout ?? this.activeWorkout),
+      activeWorkout: clearActiveWorkout
+          ? null
+          : (activeWorkout ?? this.activeWorkout),
       ptSummary: ptSummary ?? this.ptSummary,
       activeOverrides: activeOverrides ?? this.activeOverrides,
       weightSummary: weightSummary ?? this.weightSummary,
@@ -1153,30 +1154,29 @@ class WatchoutTodaySnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-        'date': date,
-        'weekday': weekday,
-        'today': today,
-        if (nowIso != null) 'now': nowIso,
-        if (wakeAt != null) 'wake_at': wakeAt,
-        'anchors': {
-          for (final entry in anchors.entries) entry.key: entry.value.toJson(),
-        },
-        'mode': mode.toJson(),
-        'outline_loaded': outlineLoaded,
-        if (outlineSchema != null) 'outline_schema': outlineSchema,
-        if (outlineUpdatedAtIso != null)
-          'outline_updated_at': outlineUpdatedAtIso,
-        'outline_items': outlineItems.map((e) => e.toJson()).toList(),
-        'rules': rules.map((e) => e.toJson()).toList(),
-        'items': items.map((e) => e.toJson()).toList(),
-        'caps': caps.toJson(),
-        'active_lessons': activeLessons.map((e) => e.toJson()).toList(),
-        if (activeWorkout != null) 'active_workout': activeWorkout!.toJson(),
-        if (ptSummary != null) 'pt_summary': ptSummary!.toJson(),
-        if (activeOverrides.isNotEmpty)
-          'active_overrides': activeOverrides.map((e) => e.toJson()).toList(),
-        if (weightSummary != null) 'weight_summary': weightSummary!.toJson(),
-      };
+    'date': date,
+    'weekday': weekday,
+    'today': today,
+    if (nowIso != null) 'now': nowIso,
+    if (wakeAt != null) 'wake_at': wakeAt,
+    'anchors': {
+      for (final entry in anchors.entries) entry.key: entry.value.toJson(),
+    },
+    'mode': mode.toJson(),
+    'outline_loaded': outlineLoaded,
+    if (outlineSchema != null) 'outline_schema': outlineSchema,
+    if (outlineUpdatedAtIso != null) 'outline_updated_at': outlineUpdatedAtIso,
+    'outline_items': outlineItems.map((e) => e.toJson()).toList(),
+    'rules': rules.map((e) => e.toJson()).toList(),
+    'items': items.map((e) => e.toJson()).toList(),
+    'caps': caps.toJson(),
+    'active_lessons': activeLessons.map((e) => e.toJson()).toList(),
+    if (activeWorkout != null) 'active_workout': activeWorkout!.toJson(),
+    if (ptSummary != null) 'pt_summary': ptSummary!.toJson(),
+    if (activeOverrides.isNotEmpty)
+      'active_overrides': activeOverrides.map((e) => e.toJson()).toList(),
+    if (weightSummary != null) 'weight_summary': weightSummary!.toJson(),
+  };
 }
 
 class WatchoutItemDeliveryState {
@@ -1225,13 +1225,12 @@ class WatchoutItemDeliveryState {
   }
 
   Map<String, dynamic> toJson() => {
-        'attempts': attempts,
-        if (lastSentAtMs != null) 'lastSentAtMs': lastSentAtMs,
-        'escalatedCall': escalatedCall,
-        'acknowledged': acknowledged,
-        if (localSnoozeUntilMs != null)
-          'localSnoozeUntilMs': localSnoozeUntilMs,
-      };
+    'attempts': attempts,
+    if (lastSentAtMs != null) 'lastSentAtMs': lastSentAtMs,
+    'escalatedCall': escalatedCall,
+    'acknowledged': acknowledged,
+    if (localSnoozeUntilMs != null) 'localSnoozeUntilMs': localSnoozeUntilMs,
+  };
 }
 
 class WatchoutQueuedItem {
@@ -1260,12 +1259,77 @@ class WatchoutQueuedItem {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'tier': watchoutTierToString(tier),
-        if (timeLabel != null) 'timeLabel': timeLabel,
-        'queuedAtMs': queuedAtMs,
-      };
+    'id': id,
+    'title': title,
+    'tier': watchoutTierToString(tier),
+    if (timeLabel != null) 'timeLabel': timeLabel,
+    'queuedAtMs': queuedAtMs,
+  };
+}
+
+/// One OS-scheduled notification owned by Watch-out rather than by the
+/// foreground heartbeat. Keeping the plan in the state file lets a cold start
+/// cancel stale or completed follow-ups without relying on in-memory IDs.
+class WatchoutNativeNotificationPlan {
+  const WatchoutNativeNotificationPlan({
+    required this.key,
+    required this.date,
+    required this.itemId,
+    required this.title,
+    required this.body,
+    required this.fireAtIso,
+    required this.attempt,
+    this.isCall = false,
+    this.absenceCheck,
+  });
+
+  final String key;
+  final String date;
+  final String itemId;
+  final String title;
+  final String body;
+  final String fireAtIso;
+  final int attempt;
+  final bool isCall;
+  final String? absenceCheck;
+
+  DateTime? get fireAt => DateTime.tryParse(fireAtIso);
+
+  bool sameDelivery(WatchoutNativeNotificationPlan other) {
+    return key == other.key &&
+        title == other.title &&
+        body == other.body &&
+        fireAtIso == other.fireAtIso &&
+        attempt == other.attempt &&
+        isCall == other.isCall &&
+        absenceCheck == other.absenceCheck;
+  }
+
+  factory WatchoutNativeNotificationPlan.fromJson(Map<String, dynamic> json) {
+    return WatchoutNativeNotificationPlan(
+      key: json['key']?.toString() ?? '',
+      date: json['date']?.toString() ?? '',
+      itemId: json['itemId']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      body: json['body']?.toString() ?? '',
+      fireAtIso: json['fireAtIso']?.toString() ?? '',
+      attempt: _nonNegativeInt(json['attempt'], 0),
+      isCall: json['isCall'] == true,
+      absenceCheck: _nullableString(json['absenceCheck']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'key': key,
+    'date': date,
+    'itemId': itemId,
+    'title': title,
+    'body': body,
+    'fireAtIso': fireAtIso,
+    'attempt': attempt,
+    'isCall': isCall,
+    if (absenceCheck != null) 'absenceCheck': absenceCheck,
+  };
 }
 
 /// Persisted cross-isolate runtime state for Watch-out M2.
@@ -1292,6 +1356,9 @@ class WatchoutLocalState {
     this.lastSyncedAtIso,
     this.forceSyncNextTick = false,
     this.recordedMealsToday = const {},
+    this.nativePlans = const [],
+    this.nativeScheduleSyncedAtIso,
+    this.nativeScheduleOutlineVersion,
   });
 
   factory WatchoutLocalState.initial() => const WatchoutLocalState();
@@ -1335,6 +1402,9 @@ class WatchoutLocalState {
   final String? lastSyncedAtIso;
   final bool forceSyncNextTick;
   final Set<String> recordedMealsToday;
+  final List<WatchoutNativeNotificationPlan> nativePlans;
+  final String? nativeScheduleSyncedAtIso;
+  final String? nativeScheduleOutlineVersion;
 
   WatchoutLocalState copyWith({
     bool? enabled,
@@ -1361,6 +1431,9 @@ class WatchoutLocalState {
     String? lastSyncedAtIso,
     bool? forceSyncNextTick,
     Set<String>? recordedMealsToday,
+    List<WatchoutNativeNotificationPlan>? nativePlans,
+    String? nativeScheduleSyncedAtIso,
+    String? nativeScheduleOutlineVersion,
   }) {
     return WatchoutLocalState(
       enabled: enabled ?? this.enabled,
@@ -1387,11 +1460,17 @@ class WatchoutLocalState {
           : (lastDisturbUntilIso ?? this.lastDisturbUntilIso),
       queuedDuringQuiet: queuedDuringQuiet ?? this.queuedDuringQuiet,
       recentLogs: recentLogs ?? this.recentLogs,
-      lastSnapshot:
-          clearLastSnapshot ? null : (lastSnapshot ?? this.lastSnapshot),
+      lastSnapshot: clearLastSnapshot
+          ? null
+          : (lastSnapshot ?? this.lastSnapshot),
       lastSyncedAtIso: lastSyncedAtIso ?? this.lastSyncedAtIso,
       forceSyncNextTick: forceSyncNextTick ?? this.forceSyncNextTick,
       recordedMealsToday: recordedMealsToday ?? this.recordedMealsToday,
+      nativePlans: nativePlans ?? this.nativePlans,
+      nativeScheduleSyncedAtIso:
+          nativeScheduleSyncedAtIso ?? this.nativeScheduleSyncedAtIso,
+      nativeScheduleOutlineVersion:
+          nativeScheduleOutlineVersion ?? this.nativeScheduleOutlineVersion,
     );
   }
 
@@ -1464,6 +1543,11 @@ class WatchoutLocalState {
       }
     }
 
+    final nativePlans = _mapList(
+      json['nativePlans'],
+      WatchoutNativeNotificationPlan.fromJson,
+    ).where((plan) => plan.key.isNotEmpty && plan.fireAt != null).toList();
+
     final queuedDuringQuiet = _mapList(
       json['queuedDuringQuiet'],
       WatchoutQueuedItem.fromJson,
@@ -1509,38 +1593,48 @@ class WatchoutLocalState {
       lastSyncedAtIso: _nullableString(json['lastSyncedAtIso']),
       forceSyncNextTick: json['forceSyncNextTick'] == true,
       recordedMealsToday: recordedMealsToday,
+      nativePlans: nativePlans,
+      nativeScheduleSyncedAtIso: _nullableString(
+        json['nativeScheduleSyncedAtIso'],
+      ),
+      nativeScheduleOutlineVersion: _nullableString(
+        json['nativeScheduleOutlineVersion'],
+      ),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'version': 1,
-        'enabled': enabled,
-        'placeMode': placeMode.name,
-        'packageTriggerEnabled': packageTriggerEnabled,
-        'dailyCallCap': dailyCallCap,
-        if (diaryDate != null) 'diaryDate': diaryDate,
-        'itemDeliveries': {
-          for (final entry in itemDeliveries.entries)
-            entry.key: entry.value.toJson(),
-        },
-        'lessonLastTriggeredAtMs': lessonLastTriggeredAtMs,
-        'scheduledLessonsTriggeredToday':
-            scheduledLessonsTriggeredToday.toList(),
-        if (sedentaryAnchorMs != null) 'sedentaryAnchorMs': sedentaryAnchorMs,
-        'callsUsedToday': callsUsedToday,
-        'dayCallsUsedToday': dayCallsUsedToday,
-        'nightCallsUsedToday': nightCallsUsedToday,
-        'proactiveCountToday': proactiveCountToday,
-        'lastDisturbMode': lastDisturbMode.name,
-        if (lastDisturbUntilIso != null)
-          'lastDisturbUntilIso': lastDisturbUntilIso,
-        'queuedDuringQuiet': queuedDuringQuiet.map((e) => e.toJson()).toList(),
-        'recentLogs': recentLogs.map((e) => e.toJson()).toList(),
-        if (lastSnapshot != null) 'lastSnapshot': lastSnapshot!.toJson(),
-        if (lastSyncedAtIso != null) 'lastSyncedAtIso': lastSyncedAtIso,
-        'forceSyncNextTick': forceSyncNextTick,
-        'recordedMealsToday': recordedMealsToday.toList(),
-      };
+    'version': 1,
+    'enabled': enabled,
+    'placeMode': placeMode.name,
+    'packageTriggerEnabled': packageTriggerEnabled,
+    'dailyCallCap': dailyCallCap,
+    if (diaryDate != null) 'diaryDate': diaryDate,
+    'itemDeliveries': {
+      for (final entry in itemDeliveries.entries)
+        entry.key: entry.value.toJson(),
+    },
+    'lessonLastTriggeredAtMs': lessonLastTriggeredAtMs,
+    'scheduledLessonsTriggeredToday': scheduledLessonsTriggeredToday.toList(),
+    if (sedentaryAnchorMs != null) 'sedentaryAnchorMs': sedentaryAnchorMs,
+    'callsUsedToday': callsUsedToday,
+    'dayCallsUsedToday': dayCallsUsedToday,
+    'nightCallsUsedToday': nightCallsUsedToday,
+    'proactiveCountToday': proactiveCountToday,
+    'lastDisturbMode': lastDisturbMode.name,
+    if (lastDisturbUntilIso != null) 'lastDisturbUntilIso': lastDisturbUntilIso,
+    'queuedDuringQuiet': queuedDuringQuiet.map((e) => e.toJson()).toList(),
+    'recentLogs': recentLogs.map((e) => e.toJson()).toList(),
+    if (lastSnapshot != null) 'lastSnapshot': lastSnapshot!.toJson(),
+    if (lastSyncedAtIso != null) 'lastSyncedAtIso': lastSyncedAtIso,
+    'forceSyncNextTick': forceSyncNextTick,
+    'recordedMealsToday': recordedMealsToday.toList(),
+    'nativePlans': nativePlans.map((plan) => plan.toJson()).toList(),
+    if (nativeScheduleSyncedAtIso != null)
+      'nativeScheduleSyncedAtIso': nativeScheduleSyncedAtIso,
+    if (nativeScheduleOutlineVersion != null)
+      'nativeScheduleOutlineVersion': nativeScheduleOutlineVersion,
+  };
 }
 
 String? _nullableString(Object? value) {

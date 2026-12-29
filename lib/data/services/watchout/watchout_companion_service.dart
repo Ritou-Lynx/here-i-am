@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:memex/agent/mcp/mcp_protocol.dart';
+import 'package:memex/agent/built_in_tools/initiate_call_tool.dart';
 import 'package:memex/data/services/character_service.dart';
 import 'package:memex/data/services/file_system_service.dart';
 import 'package:memex/data/services/i_mcp_service.dart';
@@ -16,6 +17,7 @@ import 'watchout_contracts.dart';
 import 'watchout_delivery_router.dart';
 import 'watchout_engine.dart';
 import 'watchout_models.dart';
+import 'watchout_native_scheduler.dart';
 import 'watchout_platform_bridge.dart';
 import 'watchout_store.dart';
 
@@ -40,15 +42,16 @@ class WatchoutCompanionService
     with ChangeNotifier
     implements WatchoutSettingsController {
   WatchoutCompanionService._()
-      : _mcpService = null,
-        _platformPort = const MethodChannelWatchoutPlatform(),
-        _deliveryPort = WatchoutDeliveryRouter(),
-        _store = WatchoutStore(),
-        _engine = const WatchoutEngine(),
-        _now = DateTime.now,
-        _syncInterval = defaultSyncInterval,
-        _resolveUserIdOverride = null,
-        _resolveIdentityOverride = null {
+    : _mcpService = null,
+      _platformPort = const MethodChannelWatchoutPlatform(),
+      _deliveryPort = WatchoutDeliveryRouter(),
+      _store = WatchoutStore(),
+      _engine = const WatchoutEngine(),
+      _nativeScheduler = const WatchoutNativeScheduler(),
+      _now = DateTime.now,
+      _syncInterval = defaultSyncInterval,
+      _resolveUserIdOverride = null,
+      _resolveIdentityOverride = null {
     registerRuntimeHooks();
   }
 
@@ -59,22 +62,26 @@ class WatchoutCompanionService
     WatchoutDeliveryPort? deliveryPort,
     WatchoutStore? store,
     WatchoutEngine engine = const WatchoutEngine(),
+    WatchoutNativeNotificationPort? nativeNotificationPort,
     DateTime Function()? now,
     Duration syncInterval = defaultSyncInterval,
     String? activeUserId,
     Future<String?> Function()? resolveUserId,
     Future<WatchoutCompanionIdentity?> Function(String userId)? resolveIdentity,
     bool registerHooks = true,
-  })  : _mcpService = mcpService,
-        _platformPort = platformPort ?? const _NoopWatchoutPlatformPort(),
-        _deliveryPort = deliveryPort ?? const _NoopWatchoutDeliveryPort(),
-        _store = store ?? WatchoutStore(),
-        _engine = engine,
-        _now = now ?? DateTime.now,
-        _syncInterval = syncInterval,
-        _activeUserId = activeUserId,
-        _resolveUserIdOverride = resolveUserId,
-        _resolveIdentityOverride = resolveIdentity {
+  }) : _mcpService = mcpService,
+       _platformPort = platformPort ?? const _NoopWatchoutPlatformPort(),
+       _deliveryPort = deliveryPort ?? const _NoopWatchoutDeliveryPort(),
+       _store = store ?? WatchoutStore(),
+       _engine = engine,
+       _nativeScheduler = WatchoutNativeScheduler(
+         port: nativeNotificationPort ?? const _NoopWatchoutNativePort(),
+       ),
+       _now = now ?? DateTime.now,
+       _syncInterval = syncInterval,
+       _activeUserId = activeUserId,
+       _resolveUserIdOverride = resolveUserId,
+       _resolveIdentityOverride = resolveIdentity {
     if (registerHooks) {
       registerRuntimeHooks();
     }
@@ -92,11 +99,12 @@ class WatchoutCompanionService
   WatchoutDeliveryPort _deliveryPort;
   WatchoutStore _store;
   final WatchoutEngine _engine;
+  WatchoutNativeScheduler _nativeScheduler;
   final DateTime Function() _now;
   final Duration _syncInterval;
   final Future<String?> Function()? _resolveUserIdOverride;
   final Future<WatchoutCompanionIdentity?> Function(String userId)?
-      _resolveIdentityOverride;
+  _resolveIdentityOverride;
 
   String? _activeUserId;
   bool _ticking = false;
@@ -105,6 +113,7 @@ class WatchoutCompanionService
   WatchoutTodaySnapshot? _latestSnapshot;
   List<WatchoutLesson> _lessons = const [];
   bool _lessonsLoaded = false;
+  bool _nativeScheduleRefreshing = false;
 
   IMcpQueryService get _effectiveMcp => _mcpService ?? IMcpService.instance;
 
@@ -120,11 +129,15 @@ class WatchoutCompanionService
     WatchoutDeliveryPort? delivery,
     IMcpQueryService? mcpService,
     WatchoutStore? store,
+    WatchoutNativeNotificationPort? nativeNotificationPort,
   }) {
     if (platform != null) _platformPort = platform;
     if (delivery != null) _deliveryPort = delivery;
     if (mcpService != null) _mcpService = mcpService;
     if (store != null) _store = store;
+    if (nativeNotificationPort != null) {
+      _nativeScheduler = WatchoutNativeScheduler(port: nativeNotificationPort);
+    }
     registerRuntimeHooks();
   }
 
@@ -136,14 +149,12 @@ class WatchoutCompanionService
   /// middle-button voice turns reset the sedentary anchor and schedule an
   /// immediate MCP snapshot refresh on the next tick.
   void registerRuntimeHooks() {
-    WatchoutRuntimeHooks.onVoiceInteractionCompleted = ({
-      required String userUtterance,
-      required String assistantReply,
-    }) =>
-        onVoiceInteractionCompleted(
-          userUtterance: userUtterance,
-          assistantReply: assistantReply,
-        );
+    WatchoutRuntimeHooks.onVoiceInteractionCompleted =
+        ({required String userUtterance, required String assistantReply}) =>
+            onVoiceInteractionCompleted(
+              userUtterance: userUtterance,
+              assistantReply: assistantReply,
+            );
   }
 
   /// Resets the sedentary timer anchor and flags the next [tick] for immediate
@@ -159,10 +170,8 @@ class WatchoutCompanionService
     final nowMs = _now().millisecondsSinceEpoch;
     await _store.update(
       resolvedUserId,
-      (current) => current.copyWith(
-        sedentaryAnchorMs: nowMs,
-        forceSyncNextTick: true,
-      ),
+      (current) =>
+          current.copyWith(sedentaryAnchorMs: nowMs, forceSyncNextTick: true),
     );
   }
 
@@ -196,6 +205,10 @@ class WatchoutCompanionService
         }
       }
 
+      if (syncedSnapshot != null) {
+        await _syncNativeScheduleIfNeeded(userId, syncedSnapshot, now);
+      }
+
       final candidateSnapshot = syncedSnapshot ?? initialState.lastSnapshot;
       Set<String>? fetchedMeals;
       if (candidateSnapshot != null &&
@@ -207,6 +220,10 @@ class WatchoutCompanionService
             now,
           )) {
         fetchedMeals = await _fetchRecordedMealsFromMcp(diaryDate);
+      }
+
+      if (fetchedMeals != null) {
+        await _cancelNativeRecordedMeals(userId, diaryDate, fetchedMeals);
       }
 
       var packageHits = const <WatchoutForegroundPackageHit>[];
@@ -239,8 +256,8 @@ class WatchoutCompanionService
         final effectiveSnapshot = syncedSnapshot ?? latest.lastSnapshot;
         final rolledLatest =
             (latest.diaryDate != null && latest.diaryDate != diaryDate)
-                ? latest.resetForNewDiaryDay(diaryDate)
-                : latest;
+            ? latest.resetForNewDiaryDay(diaryDate)
+            : latest;
         final effectiveMeals = fetchedMeals ?? rolledLatest.recordedMealsToday;
         final mergedLatest = syncedSnapshot != null
             ? rolledLatest.copyWith(
@@ -262,8 +279,9 @@ class WatchoutCompanionService
         return evalResult.nextState.copyWith(
           lastSnapshot: effectiveSnapshot,
           lastSyncedAtIso: syncedAtIso ?? mergedLatest.lastSyncedAtIso,
-          forceSyncNextTick:
-              syncAttemptedAndSucceeded ? false : mergedLatest.forceSyncNextTick,
+          forceSyncNextTick: syncAttemptedAndSucceeded
+              ? false
+              : mergedLatest.forceSyncNextTick,
           recordedMealsToday: effectiveMeals,
         );
       });
@@ -322,10 +340,52 @@ class WatchoutCompanionService
 
     switch (event.action) {
       case WatchoutNotificationActionKind.done:
-        await _markItemDoneForUser(resolvedUserId, event.itemId);
+        await _markItemDoneForUser(
+          resolvedUserId,
+          event.itemId,
+          nativeDate: event.date,
+        );
       case WatchoutNotificationActionKind.snooze20m:
-        await _snoozeItemForUser(resolvedUserId, event.itemId, minutes: 20);
+        await _snoozeItemForUser(
+          resolvedUserId,
+          event.itemId,
+          minutes: 20,
+          nativeDate: event.date,
+        );
     }
+  }
+
+  /// Resolves a cold-start native call payload into the ordinary pending-call
+  /// path. The opening is spoken by the existing self-hosted voice session;
+  /// the structured MCP brief tells Lin'ai which Watch-out item to close.
+  Future<String?> prepareNativeCall(String payload) async {
+    final call = parseWatchoutNativeCallPayload(payload);
+    if (call == null) return null;
+    final opening = call.opening.trim().isNotEmpty
+        ? call.opening.trim()
+        : '宝，是我。该处理「${call.title}」了，你现在准备怎么做？';
+    final queued = await queuePendingCall(
+      characterId: call.characterId,
+      openingMessage: opening,
+    );
+    if (!queued) return null;
+    unawaited(
+      _trySetCallBrief(
+        WatchoutNudgeRequest(
+          id: 'watchout-native:${call.date}:${call.itemId}:3',
+          title: call.title,
+          spokenText: opening,
+          tier: WatchoutTier.a,
+          itemId: call.itemId,
+          escalateToCall: true,
+          callBriefPurpose:
+              '关键 Watch-out 事项「${call.title}」已到第三次追盯。'
+              '主动确认用户是否已经开始或完成；用户说完成时调用 watchout_item done，'
+              '用户要求推迟时调用 watchout_item snooze，不要只口头安慰。',
+        ),
+      ),
+    );
+    return call.characterId;
   }
 
   @override
@@ -351,14 +411,20 @@ class WatchoutCompanionService
     if (snapshot != null) {
       _latestSnapshot = snapshot;
     }
-    final effectiveMode =
-        _engine.resolveEffectiveDisturbMode(state, snapshot, now);
-    final rawUntilIso =
-        snapshot != null ? snapshot.mode.untilIso : state.lastDisturbUntilIso;
-    final disturbUntilIso =
-        effectiveMode == WatchoutDisturbMode.normal ? null : rawUntilIso;
+    final effectiveMode = _engine.resolveEffectiveDisturbMode(
+      state,
+      snapshot,
+      now,
+    );
+    final rawUntilIso = snapshot != null
+        ? snapshot.mode.untilIso
+        : state.lastDisturbUntilIso;
+    final disturbUntilIso = effectiveMode == WatchoutDisturbMode.normal
+        ? null
+        : rawUntilIso;
 
-    final snapshotMatchesDay = snapshot != null &&
+    final snapshotMatchesDay =
+        snapshot != null &&
         (snapshot.date.isEmpty || snapshot.date == diaryDate);
     final rows = <WatchoutOutlineRowSummary>[];
     if (snapshotMatchesDay) {
@@ -383,9 +449,9 @@ class WatchoutCompanionService
         final effectiveDue = (delivery?.acknowledged ?? false)
             ? 'done'
             : (delivery?.localSnoozeUntilMs != null &&
-                    now.millisecondsSinceEpoch < delivery!.localSnoozeUntilMs!)
-                ? 'snoozed'
-                : item.dueState;
+                  now.millisecondsSinceEpoch < delivery!.localSnoozeUntilMs!)
+            ? 'snoozed'
+            : item.dueState;
         rows.add(
           WatchoutOutlineRowSummary(
             id: item.id,
@@ -413,8 +479,7 @@ class WatchoutCompanionService
       activeWorkout: snapshotMatchesDay ? snapshot.activeWorkout : null,
       lessons: lessons,
       ptSummary: snapshot?.ptSummary,
-      activeOverrides:
-          snapshotMatchesDay ? snapshot.activeOverrides : const [],
+      activeOverrides: snapshotMatchesDay ? snapshot.activeOverrides : const [],
       weightSummary: snapshot?.weightSummary,
     );
   }
@@ -423,7 +488,28 @@ class WatchoutCompanionService
   Future<void> setEnabled(bool enabled) async {
     final userId = await _resolveUserId();
     if (userId == null) return;
-    await _store.update(userId, (s) => s.copyWith(enabled: enabled));
+    if (!enabled) {
+      final current = await _store.read(userId);
+      final plans = await _nativeScheduler.cancelAll(current.nativePlans);
+      await _store.update(
+        userId,
+        (state) => state.copyWith(
+          enabled: false,
+          nativePlans: plans,
+          nativeScheduleSyncedAtIso: '',
+          nativeScheduleOutlineVersion: '',
+        ),
+      );
+      return;
+    }
+    await _store.update(
+      userId,
+      (state) => state.copyWith(
+        enabled: true,
+        forceSyncNextTick: true,
+        nativeScheduleSyncedAtIso: '',
+      ),
+    );
   }
 
   @override
@@ -442,7 +528,8 @@ class WatchoutCompanionService
     if (userId == null) return;
 
     final now = _now();
-    final validDuration = (mode != WatchoutDisturbMode.normal &&
+    final validDuration =
+        (mode != WatchoutDisturbMode.normal &&
             durationMinutes != null &&
             durationMinutes >= 5 &&
             durationMinutes <= 1440)
@@ -474,12 +561,12 @@ class WatchoutCompanionService
         untilIso: mode == WatchoutDisturbMode.normal ? null : untilIso,
         updatedAtIso: now.toIso8601String(),
       );
-      final updatedSnapshot =
-          current.lastSnapshot?.copyWith(mode: updatedMode);
+      final updatedSnapshot = current.lastSnapshot?.copyWith(mode: updatedMode);
       return current.copyWith(
         lastDisturbMode: mode,
-        lastDisturbUntilIso:
-            mode == WatchoutDisturbMode.normal ? null : untilIso,
+        lastDisturbUntilIso: mode == WatchoutDisturbMode.normal
+            ? null
+            : untilIso,
         clearLastDisturbUntil: mode == WatchoutDisturbMode.normal,
         lastSnapshot: updatedSnapshot,
       );
@@ -540,11 +627,13 @@ class WatchoutCompanionService
           );
         });
       }
-    } else if (_latestSnapshot == null &&
-        userId != null &&
-        userId.isNotEmpty) {
+    } else if (_latestSnapshot == null && userId != null && userId.isNotEmpty) {
       final cached = await _store.read(userId);
       _latestSnapshot = cached.lastSnapshot;
+    }
+
+    if (fetched != null && userId != null && userId.isNotEmpty) {
+      await _syncNativeScheduleIfNeeded(userId, fetched, _now());
     }
 
     try {
@@ -615,11 +704,7 @@ class WatchoutCompanionService
     if (trimmedId.isEmpty) return false;
     final res = await _tryCallMcpJson(
       'watchout_lesson',
-      arguments: {
-        'action': 'update',
-        'id': trimmedId,
-        'enabled': enabled,
-      },
+      arguments: {'action': 'update', 'id': trimmedId, 'enabled': enabled},
     );
     if (res == null) return false;
     await refreshFromMcp();
@@ -632,10 +717,7 @@ class WatchoutCompanionService
     if (trimmedId.isEmpty) return false;
     final res = await _tryCallMcpJson(
       'watchout_lesson',
-      arguments: {
-        'action': 'delete',
-        'id': trimmedId,
-      },
+      arguments: {'action': 'delete', 'id': trimmedId},
     );
     if (res == null) return false;
     await refreshFromMcp();
@@ -649,22 +731,35 @@ class WatchoutCompanionService
     await _markItemDoneForUser(userId, itemId);
   }
 
-  Future<void> _markItemDoneForUser(String userId, String itemId) async {
+  Future<void> _markItemDoneForUser(
+    String userId,
+    String itemId, {
+    String? nativeDate,
+  }) async {
+    final date = nativeDate ?? watchoutDiaryDateOf(_now());
+    final before = await _store.read(userId);
+    final remainingPlans = await _nativeScheduler.cancelItem(
+      plans: before.nativePlans,
+      date: date,
+      itemId: itemId,
+    );
     await _tryCallMcpJson(
       'watchout_item',
       arguments: {'action': 'done', 'id': itemId},
     );
     final nowIso = _now().toIso8601String();
     await _store.update(userId, (current) {
-      final deliveries =
-          Map<String, WatchoutItemDeliveryState>.from(current.itemDeliveries);
+      final deliveries = Map<String, WatchoutItemDeliveryState>.from(
+        current.itemDeliveries,
+      );
       final prev = deliveries[itemId] ?? const WatchoutItemDeliveryState();
       deliveries[itemId] = prev.copyWith(
         acknowledged: true,
         clearLocalSnooze: true,
       );
-      final updatedQueue =
-          current.queuedDuringQuiet.where((e) => e.id != itemId).toList();
+      final updatedQueue = current.queuedDuringQuiet
+          .where((e) => e.id != itemId)
+          .toList();
       final updatedSnapshot = _patchSnapshotItemStatus(
         current.lastSnapshot,
         itemId: itemId,
@@ -676,6 +771,7 @@ class WatchoutCompanionService
         itemDeliveries: deliveries,
         queuedDuringQuiet: updatedQueue,
         lastSnapshot: updatedSnapshot,
+        nativePlans: remainingPlans,
       );
     });
   }
@@ -684,6 +780,7 @@ class WatchoutCompanionService
     String userId,
     String itemId, {
     required int minutes,
+    String? nativeDate,
   }) async {
     final now = _now();
     var snoozeUntil = now.add(Duration(minutes: minutes));
@@ -705,16 +802,34 @@ class WatchoutCompanionService
       }
     }
 
+    final date = nativeDate ?? watchoutDiaryDateOf(now);
+    final before = await _store.read(userId);
+    var remainingPlans = before.nativePlans;
+    if (remainingPlans.any(
+      (plan) => plan.date == date && plan.itemId == itemId,
+    )) {
+      final identity = await _resolveCompanionIdentity(userId);
+      remainingPlans = await _nativeScheduler.snoozeItem(
+        plans: remainingPlans,
+        date: date,
+        itemId: itemId,
+        until: snoozeUntil,
+        characterId: identity?.characterId,
+      );
+    }
+
     await _store.update(userId, (current) {
-      final deliveries =
-          Map<String, WatchoutItemDeliveryState>.from(current.itemDeliveries);
+      final deliveries = Map<String, WatchoutItemDeliveryState>.from(
+        current.itemDeliveries,
+      );
       final prev = deliveries[itemId] ?? const WatchoutItemDeliveryState();
       deliveries[itemId] = prev.copyWith(
         acknowledged: false,
         localSnoozeUntilMs: snoozeUntil.millisecondsSinceEpoch,
       );
-      final updatedQueue =
-          current.queuedDuringQuiet.where((e) => e.id != itemId).toList();
+      final updatedQueue = current.queuedDuringQuiet
+          .where((e) => e.id != itemId)
+          .toList();
       final updatedSnapshot = _patchSnapshotItemStatus(
         current.lastSnapshot,
         itemId: itemId,
@@ -727,6 +842,7 @@ class WatchoutCompanionService
         itemDeliveries: deliveries,
         queuedDuringQuiet: updatedQueue,
         lastSnapshot: updatedSnapshot,
+        nativePlans: remainingPlans,
       );
     });
   }
@@ -762,17 +878,10 @@ class WatchoutCompanionService
       );
     }).toList();
 
-    return snapshot.copyWith(
-      outlineItems: outlineItems,
-      items: tempItems,
-    );
+    return snapshot.copyWith(outlineItems: outlineItems, items: tempItems);
   }
 
-  bool _shouldSync(
-    WatchoutLocalState state,
-    DateTime now,
-    String diaryDate,
-  ) {
+  bool _shouldSync(WatchoutLocalState state, DateTime now, String diaryDate) {
     if (_forceSyncRequested || state.forceSyncNextTick) return true;
     final snapshot = state.lastSnapshot;
     if (snapshot == null || state.lastSyncedAtIso == null) return true;
@@ -782,6 +891,25 @@ class WatchoutCompanionService
     return now.difference(lastSyncedAt) >= _syncInterval;
   }
 
+  Future<void> _cancelNativeRecordedMeals(
+    String userId,
+    String diaryDate,
+    Set<String> meals,
+  ) async {
+    if (meals.isEmpty) return;
+    final current = await _store.read(userId);
+    var plans = current.nativePlans;
+    for (final meal in meals) {
+      plans = await _nativeScheduler.cancelMeal(
+        plans: plans,
+        date: diaryDate,
+        meal: meal,
+      );
+    }
+    if (plans.length == current.nativePlans.length) return;
+    await _store.update(userId, (state) => state.copyWith(nativePlans: plans));
+  }
+
   bool _hasDueFoodAbsenceCheck(
     WatchoutTodaySnapshot snapshot,
     Map<String, WatchoutItemDeliveryState> deliveries,
@@ -789,9 +917,17 @@ class WatchoutCompanionService
   ) {
     for (final item in snapshot.outlineItems) {
       final check = item.absenceCheck?.trim().toLowerCase() ?? '';
-      if (!check.startsWith('food_')) continue;
-      final effectiveState =
-          _engine.resolveOutlineDueState(item, deliveries[item.id], now);
+      if (!check.startsWith('food_') &&
+          check != 'breakfast' &&
+          check != 'lunch' &&
+          check != 'dinner') {
+        continue;
+      }
+      final effectiveState = _engine.resolveOutlineDueState(
+        item,
+        deliveries[item.id],
+        now,
+      );
       if (effectiveState == 'due' || effectiveState == 'overdue') {
         return true;
       }
@@ -813,6 +949,101 @@ class WatchoutCompanionService
     }
   }
 
+  Future<WatchoutTodaySnapshot?> _fetchSnapshotForDate(String date) async {
+    final json = await _tryCallMcpJson(
+      'watchout_today',
+      arguments: {'date': date, 'include_completed': true},
+    );
+    if (json == null) return null;
+    try {
+      return WatchoutTodaySnapshot.fromJson(json);
+    } catch (e) {
+      _logger.warning('Failed to parse watchout_today($date): $e');
+      return null;
+    }
+  }
+
+  Future<void> _syncNativeScheduleIfNeeded(
+    String userId,
+    WatchoutTodaySnapshot currentSnapshot,
+    DateTime now, {
+    bool force = false,
+  }) async {
+    if (_nativeScheduleRefreshing) return;
+    final initial = await _store.read(userId);
+    final lastSync = DateTime.tryParse(initial.nativeScheduleSyncedAtIso ?? '');
+    final outlineVersion =
+        '${currentSnapshot.outlineSchema ?? ''}|${currentSnapshot.outlineUpdatedAtIso ?? ''}';
+    final stale =
+        lastSync == null ||
+        now.difference(lastSync) >= watchoutNativeRefreshInterval ||
+        initial.nativeScheduleOutlineVersion != outlineVersion;
+    if (!force && !stale) return;
+
+    _nativeScheduleRefreshing = true;
+    try {
+      final baseDate = DateTime.tryParse(currentSnapshot.date);
+      if (baseDate == null) return;
+      final snapshots = <WatchoutTodaySnapshot>[];
+      for (
+        var offset = 0;
+        offset < watchoutNativeScheduleHorizonDays;
+        offset++
+      ) {
+        if (offset == 0) {
+          snapshots.add(currentSnapshot);
+          continue;
+        }
+        final date = baseDate
+            .add(Duration(days: offset))
+            .toIso8601String()
+            .substring(0, 10);
+        final snapshot = await _fetchSnapshotForDate(date);
+        if (snapshot == null) return;
+        snapshots.add(snapshot);
+      }
+
+      final latest = await _store.read(userId);
+      final hasCritical = snapshots.any(
+        (snapshot) => snapshot.outlineItems.any((item) => item.critical),
+      );
+      final identity = hasCritical
+          ? await _resolveCompanionIdentity(userId)
+          : null;
+      final companionName = identity?.characterName?.trim().isNotEmpty == true
+          ? identity!.characterName!.trim()
+          : '林埃';
+      final result = await _nativeScheduler.sync(
+        snapshots: snapshots,
+        previousPlans: latest.nativePlans,
+        now: now,
+        characterId: identity?.characterId,
+        companionName: companionName,
+        recordedMeals: latest.recordedMealsToday,
+      );
+      await _store.update(
+        userId,
+        (current) => current.copyWith(
+          nativePlans: result.plans,
+          nativeScheduleSyncedAtIso: result.failedCount == 0
+              ? now.toIso8601String()
+              : current.nativeScheduleSyncedAtIso,
+          nativeScheduleOutlineVersion: result.failedCount == 0
+              ? outlineVersion
+              : current.nativeScheduleOutlineVersion,
+        ),
+      );
+      _logger.info(
+        'Watch-out native schedule: ${result.scheduledCount} scheduled, '
+        '${result.cancelledCount} cancelled, ${result.failedCount} failed',
+      );
+    } catch (e) {
+      _logger.warning('Watch-out native schedule sync failed: $e');
+    } finally {
+      _nativeScheduleRefreshing = false;
+    }
+  }
+
   Future<Set<String>?> _fetchRecordedMealsFromMcp(String diaryDate) async {
     final json = await _tryCallMcpJson(
       'food_day',
@@ -823,11 +1054,11 @@ class WatchoutCompanionService
   }
 
   Future<void> _trySetCallBrief(WatchoutNudgeRequest request) async {
-    final rawPurpose =
-        (request.callBriefPurpose ?? request.spokenText).trim();
+    final rawPurpose = (request.callBriefPurpose ?? request.spokenText).trim();
     if (rawPurpose.isEmpty) return;
-    final purpose =
-        rawPurpose.length > 400 ? rawPurpose.substring(0, 400) : rawPurpose;
+    final purpose = rawPurpose.length > 400
+        ? rawPurpose.substring(0, 400)
+        : rawPurpose;
     await _tryCallMcpJson(
       'watchout_lesson',
       arguments: {
@@ -888,8 +1119,7 @@ class WatchoutCompanionService
     required String diaryDate,
     required DateTime now,
   }) async {
-    final snapshotIsToday =
-        snapshot.date.isEmpty || snapshot.date == diaryDate;
+    final snapshotIsToday = snapshot.date.isEmpty || snapshot.date == diaryDate;
     final whitelist = <String>{};
     for (final lesson in snapshot.activeLessons) {
       if (lesson.appPackages.isEmpty) continue;
@@ -959,8 +1189,9 @@ class WatchoutCompanionService
       // Touch FileSystemService.instance first so uninitialized test harnesses
       // fail fast without mutating CharacterService state.
       FileSystemService.instance;
-      final character =
-          await CharacterService.instance.getPrimaryCompanion(userId);
+      final character = await CharacterService.instance.getPrimaryCompanion(
+        userId,
+      );
       characterId = character?.id;
       characterName = character?.name;
       characterAvatar = character?.avatar;
@@ -1013,6 +1244,19 @@ class _NoopWatchoutPlatformPort implements WatchoutPlatformPort {
   }) async {
     return const [];
   }
+}
+
+class _NoopWatchoutNativePort implements WatchoutNativeNotificationPort {
+  const _NoopWatchoutNativePort();
+
+  @override
+  Future<bool> schedule(
+    WatchoutNativeNotificationPlan plan, {
+    required String? characterId,
+  }) async => true;
+
+  @override
+  Future<void> cancel(String planKey) async {}
 }
 
 class _NoopWatchoutDeliveryPort implements WatchoutDeliveryPort {

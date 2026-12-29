@@ -138,6 +138,7 @@ class WatchoutDeliveryRouter implements WatchoutDeliveryPort {
       return WatchoutNotificationActionEvent(
         itemId: itemId,
         action: kind,
+        date: decoded['date']?.toString(),
       );
     } catch (_) {
       return null;

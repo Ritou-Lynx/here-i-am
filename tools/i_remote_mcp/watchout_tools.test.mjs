@@ -1826,4 +1826,28 @@ test('symlinked M2.6 files (weight.json, plan.md, overrides.json, pt_ledger.json
   await expectCode(env.wt.handlers.watchout_plan({action: 'pt_list'}), 'watchout_path_forbidden');
 });
 
+test('critical rest-day meals and daily stretch project with native scheduling metadata', async t => {
+  const env = fixture(t, {withOutline: false});
+  writeFileSync(join(env.watchoutDir, 'outline.json'), JSON.stringify({
+    format: 'watchout-outline-v1',
+    updated_at: '2026-12-28T08:00:00+08:00',
+    items: [
+      {id: 'lunch_check', title: '午饭', tier: 'A', time: '12:30', category: 'meal', absence_check: 'food_lunch', days: ['sat', 'sun'], critical: true},
+      {id: 'dinner_check', title: '晚饭', tier: 'A', time: '17:00', category: 'meal', absence_check: 'food_dinner', days: ['sat', 'sun'], critical: true},
+      {id: 'bedtime_stretch', title: '睡前拉伸', tier: 'A', time: '23:10', category: 'sleep', critical: true},
+      {id: 'ordinary', title: '普通提醒', tier: 'A', time: '18:00', category: 'other'},
+    ],
+  }));
+  const monday = await env.wt.handlers.watchout_today({date: '2026-12-28'});
+  assert.ok(!monday.outline_items.some(item => item.id === 'lunch_check' || item.id === 'dinner_check'));
+  assert.equal(monday.outline_items.find(item => item.id === 'bedtime_stretch').critical, true);
+  assert.equal(monday.outline_items.find(item => item.id === 'ordinary').critical, false);
+
+  const saturday = await env.wt.handlers.watchout_today({date: '2027-01-02'});
+  const dinner = saturday.outline_items.find(item => item.id === 'dinner_check');
+  assert.equal(dinner.time, '17:00');
+  assert.equal(dinner.critical, true);
+  assert.equal(dinner.absence_check, 'food_dinner');
+  assert.equal(saturday.outline_items.find(item => item.id === 'lunch_check').time, '12:30');
+});
 

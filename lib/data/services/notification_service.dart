@@ -40,6 +40,7 @@ bool _isWatchoutCardPayload(String? payload) {
   try {
     final decoded = jsonDecode(payload);
     return decoded is Map &&
+        decoded['native'] != true &&
         decoded['kind']?.toString() == WatchoutDeliveryRouter.payloadKind;
   } catch (_) {
     return false;
@@ -122,11 +123,10 @@ class NotificationService {
       _tzInitialized = true;
     }
 
-    const androidSettings =
-        AndroidInitializationSettings('@drawable/ic_stat_here_i_am');
-    const initSettings = InitializationSettings(
-      android: androidSettings,
+    const androidSettings = AndroidInitializationSettings(
+      '@drawable/ic_stat_here_i_am',
     );
+    const initSettings = InitializationSettings(android: androidSettings);
 
     await _plugin.initialize(
       initSettings,
@@ -135,13 +135,14 @@ class NotificationService {
       onDidReceiveNotificationResponse: (NotificationResponse response) {
         final watchoutAction =
             WatchoutDeliveryRouter.tryParseNotificationResponse(
-          actionId: response.actionId,
-          payload: response.payload,
-        );
+              actionId: response.actionId,
+              payload: response.payload,
+            );
         if (watchoutAction != null) {
           unawaited(
-            WatchoutCompanionService.instance
-                .handleNotificationAction(watchoutAction),
+            WatchoutCompanionService.instance.handleNotificationAction(
+              watchoutAction,
+            ),
           );
           return;
         }
@@ -159,8 +160,10 @@ class NotificationService {
       },
     );
 
-    final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final androidPlugin = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
 
     await androidPlugin?.createNotificationChannel(
       const AndroidNotificationChannel(
@@ -362,9 +365,83 @@ class NotificationService {
     }
   }
 
+  /// Android-owned Watch-out delivery. Registered with AlarmManager so it does
+  /// not depend on the Flutter process or the foreground heartbeat staying alive.
+  Future<bool> scheduleWatchoutNotification({
+    required String planKey,
+    required DateTime fireAt,
+    required String title,
+    required String body,
+    required String payload,
+    bool isCall = false,
+    bool allowQuickActions = true,
+  }) async {
+    if (!Platform.isAndroid) return false;
+    if (!fireAt.isAfter(DateTime.now())) return false;
+    if (!_initialized) {
+      await initialize();
+    }
+    _logger.info(
+      'Watchout schedule start: $planKey @ ${fireAt.toIso8601String()}',
+    );
+    try {
+      await _plugin.zonedSchedule(
+        notificationIdForReminder(planKey),
+        title,
+        body,
+        tz.TZDateTime.from(fireAt, tz.local),
+        NotificationDetails(
+          android: AndroidNotificationDetails(
+            isCall ? channelCompanionCall : channelAgentCheckin,
+            isCall ? 'Companion Call' : 'Agent Check-ins',
+            channelDescription: isCall
+                ? 'Critical Watch-out incoming calls'
+                : 'Critical Watch-out reminders with completion actions',
+            importance: Importance.max,
+            priority: Priority.max,
+            playSound: true,
+            enableVibration: true,
+            fullScreenIntent: isCall,
+            category: isCall
+                ? AndroidNotificationCategory.call
+                : AndroidNotificationCategory.alarm,
+            timeoutAfter: isCall ? 60 * 1000 : null,
+            actions: allowQuickActions
+                ? const [
+                    AndroidNotificationAction(
+                      WatchoutDeliveryRouter.actionDoneId,
+                      '已完成',
+                      showsUserInterface: false,
+                      cancelNotification: true,
+                    ),
+                    AndroidNotificationAction(
+                      WatchoutDeliveryRouter.actionSnooze20mId,
+                      '推迟20分钟',
+                      showsUserInterface: false,
+                      cancelNotification: true,
+                    ),
+                  ]
+                : const [],
+          ),
+        ),
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+        payload: payload,
+      );
+      _logger.info('Watchout scheduled: $planKey @ ${fireAt.toIso8601String()}');
+      return true;
+    } catch (e) {
+      _logger.warning('Failed to schedule Watch-out notification $planKey: $e');
+      return false;
+    }
+  }
+
   Future<bool?> canScheduleExactNotifications() async {
-    final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final androidPlugin = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
     return androidPlugin?.canScheduleExactNotifications();
   }
 
@@ -396,8 +473,10 @@ class NotificationService {
       await initialize();
     }
 
-    final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
+    final androidPlugin = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
     final enabled = await androidPlugin?.areNotificationsEnabled();
     if (enabled != false) return enabled;
 

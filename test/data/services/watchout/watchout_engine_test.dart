@@ -9,6 +9,7 @@ import 'package:memex/data/services/watchout/watchout_companion_service.dart';
 import 'package:memex/data/services/watchout/watchout_contracts.dart';
 import 'package:memex/data/services/watchout/watchout_engine.dart';
 import 'package:memex/data/services/watchout/watchout_models.dart';
+import 'package:memex/data/services/watchout/watchout_native_scheduler.dart';
 import 'package:memex/data/services/watchout/watchout_store.dart';
 
 class _McpCallRecord {
@@ -1131,7 +1132,9 @@ void main() {
       gate.complete();
       await first;
 
-      expect(fetchCount, 1);
+      // The first tick also fetches the native-schedule horizon once. The
+      // overlapping second tick must not add another eight requests.
+      expect(fetchCount, watchoutNativeScheduleHorizonDays);
     });
 
     test('enforces daily_proactive cap, recentLogs cap 30, packageTriggerEnabled false, and snooze20m wake', () async {

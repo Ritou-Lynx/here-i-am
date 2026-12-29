@@ -941,6 +941,8 @@ function woNormalizeOutline(raw) {
     const explicitDays = woNormalizeDays(entry.days);
     const enabled = entry.enabled ?? true;
     if (typeof enabled !== 'boolean') woFail('watchout_outline_invalid');
+    const critical = entry.critical ?? false;
+    if (typeof critical !== 'boolean') woFail('watchout_outline_invalid');
     const rawNotes = entry.notes ?? entry.note ?? entry.detail ?? (isRule ? entry.advice : undefined);
     const maxNotesLen = isLegacyFormat ? 300 : 1000;
     const notes = rawNotes === undefined || rawNotes === null ? null : woCleanText(rawNotes, 0, maxNotesLen, 'watchout_outline_invalid');
@@ -1020,6 +1022,7 @@ function woNormalizeOutline(raw) {
       days,
       category,
       absence_check: absenceCheck,
+      critical,
       notes: notes || null,
       sub_items: subItems,
       progression_key: rawProgKey,
@@ -1595,6 +1598,7 @@ function woProjectOutline(outline, day, {date, today, nowMs, anchors = null, sta
       days: item.days ?? null,
       category: item.category,
       absence_check: item.absence_check,
+      critical: item.critical === true,
       notes: item.notes,
       sub_items: item.sub_items ?? [],
       progression_key: progKey,
