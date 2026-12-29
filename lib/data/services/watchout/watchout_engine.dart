@@ -1,6 +1,8 @@
 import 'watchout_contracts.dart';
 import 'watchout_models.dart';
 
+const watchoutCriticalFollowUpGap = Duration(minutes: 10);
+
 class WatchoutEngineResult {
   const WatchoutEngineResult({
     required this.nextState,
@@ -61,7 +63,8 @@ class WatchoutEngine {
       );
     }
 
-    final snapshotMatchesDay = snapshot != null &&
+    final snapshotMatchesDay =
+        snapshot != null &&
         (snapshot.date.isEmpty || snapshot.date == diaryDate);
     final caps = snapshot?.caps ?? const WatchoutCapsSnapshot();
 
@@ -91,6 +94,7 @@ class WatchoutEngine {
           now: now,
           nowMs: nowMs,
           recordedMeals: recordedMeals,
+          nativeOwnsCritical: working.nativeScheduleSyncedAtIso != null,
         );
         for (final candidate in candidates) {
           if (candidate.tier != WatchoutTier.a &&
@@ -99,7 +103,14 @@ class WatchoutEngine {
           }
           if (existingIds.contains(candidate.id)) continue;
           final delivery = working.itemDeliveries[candidate.id];
-          if (!_isAttemptEligible(candidate.tier, delivery, nowMs)) continue;
+          if (!_isAttemptEligible(
+            candidate.tier,
+            delivery,
+            nowMs,
+            critical: candidate.critical,
+          )) {
+            continue;
+          }
           queued.add(
             WatchoutQueuedItem(
               id: candidate.id,
@@ -128,8 +139,9 @@ class WatchoutEngine {
     }
 
     // Mode == normal.
-    final deliveries =
-        Map<String, WatchoutItemDeliveryState>.from(working.itemDeliveries);
+    final deliveries = Map<String, WatchoutItemDeliveryState>.from(
+      working.itemDeliveries,
+    );
     var proactiveUsed = working.proactiveCountToday;
 
     // Quiet -> normal recovery: flush pending queued A/B items as 1 merged nudge.
@@ -200,8 +212,9 @@ class WatchoutEngine {
     var dayCallsUsed = working.dayCallsUsedToday;
     var nightCallsUsed = working.nightCallsUsedToday;
     final lessonTs = Map<String, int>.from(working.lessonLastTriggeredAtMs);
-    final scheduledLessons =
-        Set<String>.from(working.scheduledLessonsTriggeredToday);
+    final scheduledLessons = Set<String>.from(
+      working.scheduledLessonsTriggeredToday,
+    );
     var sedentaryAnchorMs = working.sedentaryAnchorMs;
 
     // 1, 2 & 3. Outline items (with dietary absence check) + Temporary items.
@@ -212,13 +225,21 @@ class WatchoutEngine {
         now: now,
         nowMs: nowMs,
         recordedMeals: recordedMeals,
+        nativeOwnsCritical: working.nativeScheduleSyncedAtIso != null,
       );
 
       for (final candidate in candidates) {
         if (proactiveUsed >= caps.dailyProactive) break;
         final prev =
             deliveries[candidate.id] ?? const WatchoutItemDeliveryState();
-        if (!_isAttemptEligible(candidate.tier, prev, nowMs)) continue;
+        if (!_isAttemptEligible(
+          candidate.tier,
+          prev,
+          nowMs,
+          critical: candidate.critical,
+        )) {
+          continue;
+        }
 
         final nextAttempt = prev.attempts + 1;
         var escalateToCall = false;
@@ -299,7 +320,8 @@ class WatchoutEngine {
 
           final lastTriggered = lessonTs[lesson.id];
           final cooldownMs = lesson.cooldownMinutes * 60 * 1000;
-          final cooldownOk = lastTriggered == null ||
+          final cooldownOk =
+              lastTriggered == null ||
               (cooldownMs > 0
                   ? nowMs - lastTriggered >= cooldownMs
                   : newestHitMs > lastTriggered);
@@ -329,14 +351,17 @@ class WatchoutEngine {
             ),
           );
         } else {
-          final preview = matched.take(3).map((l) {
-            final prefix = switch (l.category) {
-              'food_blacklist' => '【避雷】',
-              'food_whitelist' => '【复购】',
-              _ => '',
-            };
-            return '$prefix${l.trigger}：${l.advice}';
-          }).join('；');
+          final preview = matched
+              .take(3)
+              .map((l) {
+                final prefix = switch (l.category) {
+                  'food_blacklist' => '【避雷】',
+                  'food_whitelist' => '【复购】',
+                  _ => '',
+                };
+                return '$prefix${l.trigger}：${l.advice}';
+              })
+              .join('；');
           final body = matched.length > 3
               ? '$preview 等${matched.length}条'
               : preview;
@@ -364,7 +389,8 @@ class WatchoutEngine {
         if (lesson.resolvedLeadTimes.isNotEmpty) continue;
         if (scheduledLessons.contains(lesson.id)) continue;
 
-        final targetHhmm = lesson.resolvedTime ??
+        final targetHhmm =
+            lesson.resolvedTime ??
             resolveWatchoutTimeExpr(lesson.time, snapshot.anchors);
         final targetLogicalMin = watchoutLogicalMinutesOfHhmm(targetHhmm);
         if (targetLogicalMin == null) continue;
@@ -398,8 +424,9 @@ class WatchoutEngine {
         final snoozeUntilMs = packDelivery?.localSnoozeUntilMs;
         if (snoozeUntilMs != null && nowMs < snoozeUntilMs) continue;
 
-        final matchedEventLogicalMin =
-            watchoutLogicalMinutesOfHhmm(lesson.matchedEventTime);
+        final matchedEventLogicalMin = watchoutLogicalMinutesOfHhmm(
+          lesson.matchedEventTime,
+        );
         final dueLeads = <WatchoutResolvedLeadTime>[];
 
         for (final lead in lesson.resolvedLeadTimes) {
@@ -459,15 +486,15 @@ class WatchoutEngine {
         nowRawMin <= sedentaryAwakeEndMinutes) {
       final weekday = watchoutWeekdayFromDate(diaryDate);
       final timerRule = snapshot.rules.cast<WatchoutRuleSnapshot?>().firstWhere(
-            (r) =>
-                r != null &&
-                r.enabled &&
-                r.kind == 'timer' &&
-                r.intervalMinutes != null &&
-                r.intervalMinutes! > 0 &&
-                watchoutMatchesDays(r.days, weekday),
-            orElse: () => null,
-          );
+        (r) =>
+            r != null &&
+            r.enabled &&
+            r.kind == 'timer' &&
+            r.intervalMinutes != null &&
+            r.intervalMinutes! > 0 &&
+            watchoutMatchesDays(r.days, weekday),
+        orElse: () => null,
+      );
       if (timerRule != null) {
         if (sedentaryAnchorMs == null) {
           sedentaryAnchorMs = nowMs;
@@ -475,7 +502,8 @@ class WatchoutEngine {
           final intervalMs = timerRule.intervalMinutes! * 60 * 1000;
           if (nowMs - sedentaryAnchorMs >= intervalMs &&
               proactiveUsed < caps.dailyProactive) {
-            final spoken = timerRule.advice ??
+            final spoken =
+                timerRule.advice ??
                 timerRule.notes ??
                 '已经坐了${timerRule.intervalMinutes}分钟啦，起来走动伸展一下吧。';
             requests.add(
@@ -525,8 +553,9 @@ class WatchoutEngine {
     DateTime now,
   ) {
     final rawMode = snapshot?.mode.current ?? state.lastDisturbMode;
-    final untilIso =
-        snapshot != null ? snapshot.mode.untilIso : state.lastDisturbUntilIso;
+    final untilIso = snapshot != null
+        ? snapshot.mode.untilIso
+        : state.lastDisturbUntilIso;
     if (rawMode != WatchoutDisturbMode.normal && untilIso != null) {
       final until = DateTime.tryParse(untilIso);
       if (until != null &&
@@ -560,8 +589,9 @@ class WatchoutEngine {
       return 'snoozed';
     }
     if (rawStatus == 'snoozed' || rawDueState == 'snoozed') {
-      final until =
-          item.snoozeUntilIso != null ? DateTime.tryParse(item.snoozeUntilIso!) : null;
+      final until = item.snoozeUntilIso != null
+          ? DateTime.tryParse(item.snoozeUntilIso!)
+          : null;
       if (until != null && nowMs < until.millisecondsSinceEpoch) {
         return 'snoozed';
       }
@@ -594,8 +624,9 @@ class WatchoutEngine {
       return 'snoozed';
     }
     if (rawStatus == 'snoozed' || rawDueState == 'snoozed') {
-      final until =
-          item.snoozeUntilIso != null ? DateTime.tryParse(item.snoozeUntilIso!) : null;
+      final until = item.snoozeUntilIso != null
+          ? DateTime.tryParse(item.snoozeUntilIso!)
+          : null;
       if (until != null && nowMs < until.millisecondsSinceEpoch) {
         return 'snoozed';
       }
@@ -649,6 +680,9 @@ class WatchoutEngine {
       final meal = check.substring(5);
       return recordedMeals.contains(meal);
     }
+    if (check == 'breakfast' || check == 'lunch' || check == 'dinner') {
+      return recordedMeals.contains(check);
+    }
     return false;
   }
 
@@ -658,12 +692,14 @@ class WatchoutEngine {
     required DateTime now,
     required int nowMs,
     required Set<String> recordedMeals,
+    bool nativeOwnsCritical = false,
   }) {
     final out = <_DueCandidate>[];
 
     for (var i = 0; i < snapshot.outlineItems.length; i++) {
       final item = snapshot.outlineItems[i];
       if (item.id.isEmpty) continue;
+      if (nativeOwnsCritical && item.critical) continue;
       final dueState = resolveOutlineDueState(item, deliveries[item.id], now);
       if (dueState != 'due' && dueState != 'overdue') continue;
       if (isAbsenceSatisfied(item, recordedMeals)) continue;
@@ -672,6 +708,7 @@ class WatchoutEngine {
           id: item.id,
           title: item.title,
           tier: item.tier,
+          critical: item.critical,
           isOverdue: dueState == 'overdue',
           timeLabel: item.time,
           notes: item.notes,
@@ -717,7 +754,8 @@ class WatchoutEngine {
     required Set<String> recordedMeals,
   }) {
     final outlineById = {
-      for (final item in snapshot?.outlineItems ?? const <WatchoutOutlineItemSnapshot>[])
+      for (final item
+          in snapshot?.outlineItems ?? const <WatchoutOutlineItemSnapshot>[])
         item.id: item,
     };
     final tempById = {
@@ -760,15 +798,17 @@ class WatchoutEngine {
   bool _isAttemptEligible(
     WatchoutTier tier,
     WatchoutItemDeliveryState? delivery,
-    int nowMs,
-  ) {
+    int nowMs, {
+    bool critical = false,
+  }) {
     final attempts = delivery?.attempts ?? 0;
     final lastSentAtMs = delivery?.lastSentAtMs;
     switch (tier) {
       case WatchoutTier.a:
         if (attempts == 0) return true;
         if (attempts >= 3 || lastSentAtMs == null) return false;
-        return nowMs - lastSentAtMs >= tierAFollowUpGap.inMilliseconds;
+        final gap = critical ? watchoutCriticalFollowUpGap : tierAFollowUpGap;
+        return nowMs - lastSentAtMs >= gap.inMilliseconds;
       case WatchoutTier.b:
         if (attempts == 0) return true;
         if (attempts >= 2 || lastSentAtMs == null) return false;
@@ -798,8 +838,8 @@ class WatchoutEngine {
   String _buildCallBriefPurpose(_DueCandidate candidate) {
     final timePart =
         candidate.timeLabel != null && candidate.timeLabel!.isNotEmpty
-            ? '（原定 ${candidate.timeLabel}）'
-            : '';
+        ? '（原定 ${candidate.timeLabel}）'
+        : '';
     final raw = 'A 档事项「${candidate.title}」$timePart多次提醒未确认，请轻声打电话确认进展。';
     return raw.length > 400 ? raw.substring(0, 400) : raw;
   }
@@ -814,6 +854,7 @@ class _DueCandidate {
     required this.order,
     this.timeLabel,
     this.notes,
+    this.critical = false,
   });
 
   final String id;
@@ -823,4 +864,5 @@ class _DueCandidate {
   final int order;
   final String? timeLabel;
   final String? notes;
+  final bool critical;
 }

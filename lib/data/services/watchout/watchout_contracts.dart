@@ -106,10 +106,12 @@ class WatchoutNotificationActionEvent {
   const WatchoutNotificationActionEvent({
     required this.itemId,
     required this.action,
+    this.date,
   });
 
   final String itemId;
   final WatchoutNotificationActionKind action;
+  final String? date;
 }
 
 /// Outbound reminder request emitted by the deterministic Watch-out engine.

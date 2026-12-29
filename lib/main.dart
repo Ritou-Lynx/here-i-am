@@ -1,5 +1,6 @@
 import 'package:memex/data/services/heart_rate_upload_sync.dart';
 import 'package:memex/data/services/watchout/watchout_companion_service.dart';
+import 'package:memex/data/services/watchout/watchout_native_scheduler.dart';
 import 'package:memex/ui/settings/widgets/watchout_settings_page.dart';
 import 'package:memex/data/memory_v3/notes/claude_web_note_feed_service.dart';
 import 'package:memex/data/personal_data_hub/personal_data_hub_runtime_owner.dart';
@@ -103,6 +104,13 @@ final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
 final GlobalKey<RootShellState> rootShellKey = GlobalKey<RootShellState>();
+
+Future<void> _openWatchoutNativeCallFromRoot(String payload) async {
+  final characterId =
+      await WatchoutCompanionService.instance.prepareNativeCall(payload);
+  if (characterId == null) return;
+  await _startAcceptedCompanionCall(characterId);
+}
 
 void _openPersonaChatVoiceModeFromRoot(String characterId) {
   if (AppFlavor.isHereIAm) {
@@ -326,6 +334,15 @@ void main() async {
       return;
     }
 
+    if (parseWatchoutNativeCallPayload(payload) != null) {
+      unawaited(_openWatchoutNativeCallFromRoot(payload));
+      return;
+    }
+    final watchoutCharacterId = watchoutNativeCharacterId(payload);
+    if (watchoutCharacterId != null) {
+      _requestHereIamPersonaChat(watchoutCharacterId);
+      return;
+    }
     if (payload.startsWith('call:')) {
       final characterId = payload.substring(5);
       _openPersonaChatVoiceModeFromRoot(characterId);
