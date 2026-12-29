@@ -1,3 +1,10 @@
+## 2026-12-29 Watch-out critical 强监督上生产并装机
+- 备用机 `HereIAm-RestoredServices` 热换至 `watchout-9b569bfa-20261229-01`（基于 L1 `l1-41f1fab4-20261226-01`，仅 `server.mjs` 换为 `bcb26771…`），39 项 pin 与启动校验通过，status healthy，MCP 新 pid 13236，旧 L1 保留回滚锚点。
+- 生产 outline：`lunch_check`/`dinner_check`（周六日 12:30/17:00，tier A，`food_lunch`/`food_dinner`，`critical:true`）和每日 `bedtime_stretch`（23:10，tier A，critical）；`bedtime_winddown` 移除拉伸子项避免重复监督。
+- 额外修复：MCP 仅把 `checklist/timed/routine` 当定时节点，原 `kind:"window"` 的午饭等节点被当规则丢弃、从不进入投影；已将两个饭点节点改为 `checklist`。修复后用新 MCP 工具核对周末 3 个 critical、工作日仅睡前拉伸。
+- 真机：`com.memexlab.hereiam.v3` 覆盖安装 12-28 debug APK（410155062 字节），启动同步产出 36 条 watchout 原生计划（8 天睡前 3 段 + 2 个周末午/晚各 3 段；12 条全屏来电样式），`dumpsys alarm` 见 RTC_WAKEUP 精确闹钟，今晚 23:10/23:20/23:30；通知/精确闹钟/全屏权限与电池白名单就绪，自动旋转保持关闭。
+- 仍待实测：今晚自然触发、杀后台/锁屏/重启/隔天、全屏来电进林埃语音及语音写回完成/推迟；已知限制不变（通知音系统默认、无手动休息日、snooze 文案未刷新）。
+
 ## 2026-12-25 Koma 侧 MCP 同步渠道落地（已推送 GitHub `fd204eb`）
 - 用户批准改 Koma（远端 AI 接入改动已推送，仓库最新）；MCP 备用机不在身边、候选暂不部署，GitHub 渠道保留作备用、不废弃。
 - 新增 `backend/app/study/mcp_sync.py`：`McpSyncClient` 实现与 `GitHubRepoClient` 相同的 6 方法传输接口，底层 MCP streamable HTTP + OAuth；`GitHubSyncService` 经 `client_factory`/`config_getter` 注入复用同步/合并/指纹/设备身份，核心逻辑零改动。
