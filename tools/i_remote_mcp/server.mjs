@@ -11,7 +11,7 @@ import { createDomainClient, createDomainTools, createCoreRemember, createFoodTo
 import { HEART_RATE_DEFAULT_PORT, createHeartRateIngestServer } from './heart_rate.mjs';
 import { createRequestDiagnostics, createJsonlDiagnosticWriter } from './diagnostics.mjs';
 import { createKomaSyncTools, KomaSyncInputError } from './koma_sync_tools.mjs';
-import { openLangStore, langMergeKomaSnapshot } from './lang_tools.mjs';
+import { openLangStore, langMergeKomaSnapshot, langBuildKomaSnapshot, langSnapshotFingerprint } from './lang_tools.mjs';
 import {
   SUPPORTED_PROTOCOL_VERSIONS,
   createToolHandlers,
@@ -110,7 +110,8 @@ export function createApp({
   const lifeDigest = createLifeDigestDomainTools({ stateDir, now });
   const notesDiary = createNotesDiaryDomainTools({ stateDir, now });
   const watchout = createWatchoutDomainTools({ stateDir, now });
-  const lang = createLangDomainTools({ stateDir, now });
+  let komaPublish = () => {};
+  const lang = createLangDomainTools({ stateDir, now, onChange: () => komaPublish() });
   const writeEnabled = Boolean(writeback || chatgptWriteback || geminiWriteback || antigravityWriteback || sesameWriteback || coreRemember || domainTools?.tools.some(tool => tool.requiredScope === 'i.write') || studyTools || lifeDigest || notesDiary || watchout || lang);
   const oauth = new OAuthServer({ stateDir, publicUrl, now, options: oauthOptions, writeEnabled, chatgptEnabled, geminiEnabled, antigravityEnabled, sesameEnabled, appEnabled });
   if(domainTools&&(domainTools.tools.some(tool=>!WEB_DOMAIN_TOOLS.includes(tool.name))||Object.keys(domainTools.handlers).some(name=>!domainTools.tools.some(tool=>tool.name===name))))throw new Error('planner_tools_forbidden_on_web');
@@ -199,14 +200,21 @@ export function createApp({
   // K1: Koma sync hub frontend (device-snapshot store + inline merge into the lang ledger).
   const komaSync = lang ? createKomaSyncTools({
     langDir: lang.config.lang_dir, now,
+    openStore: openLangStore, buildSnapshot: langBuildKomaSnapshot, snapshotFingerprint: langSnapshotFingerprint,
     mapError: error => error instanceof KomaSyncInputError ? new DomainToolInputError(error.message) : error,
     onSnapshot: snap => {
       const store = openLangStore(lang.config.lang_dir);
       const doc = store.load(), before = JSON.stringify(doc);
       langMergeKomaSnapshot(doc, snap);
       if (JSON.stringify(doc) !== before) store.save(doc);
+      try { komaSync.publishLangSnapshot(); } catch { /* publish is best-effort */ }
     },
   }) : null;
+  // K1: lang→Koma inline publish (chat-origin entries → hub virtual device).
+  if (komaSync) {
+    komaPublish = () => { try { komaSync.publishLangSnapshot(); } catch { /* publish is best-effort */ } };
+    komaPublish();
+  }
   const komaTools = komaSync ? [...komaSync.tools] : [];
   const komaHandlers = komaSync ? { ...komaSync.handlers } : {};
   const origins = new Set([...allowedOrigins, oauth.issuer, ...(chatgptEnabled ? [CHATGPT_ORIGIN] : [])]);

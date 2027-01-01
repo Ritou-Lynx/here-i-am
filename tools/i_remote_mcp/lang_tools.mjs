@@ -303,11 +303,14 @@ export function langBuildKomaSnapshot(doc, {deviceId, deviceName, nowMs = Date.n
 }
 
 // ---------- domain tools ----------
-export function createLangTools({stateDir, now = () => Date.now(), mapError = error => error}) {
+export function createLangTools({stateDir, now = () => Date.now(), mapError = error => error, onChange = () => {}}) {
   const config = loadLangConfig(stateDir);
   if (!config) return null;
   const store = openLangStore(config.lang_dir);
   const today = () => langDayOf(now());
+  // K1: every ledger mutation notifies the hub so the lang->Koma device snapshot
+  // stays fresh without a scheduled bridge. Best-effort: never fail the lang tool.
+  const saveLog = doc => { store.save(doc); try { onChange(); } catch { /* publish is best-effort */ } };
 
   function langLog(args = {}) {
     if (!langObject(args)) langFail('invalid_request');
@@ -343,24 +346,24 @@ export function createLangTools({stateDir, now = () => Date.now(), mapError = er
         }
         if (kind !== undefined && kind !== existing.kind) { existing.kind = kind; changed = true; }
         if (changed) existing.updated_at = stamp;
-        store.save(doc);
+        saveLog(doc);
         return {added: false, reencounter: true, entry: langProjection(existing)};
       }
       const entry = langNewEntry({term, language, kind, meaning, context, note}, now());
       if (existing) {
         Object.assign(existing, entry, {created_at: existing.created_at ?? entry.created_at,
           encounters: (existing.encounters ?? 0) + 1, srs: existing.srs ?? entry.srs, koma: existing.koma ?? null});
-        store.save(doc);
+        saveLog(doc);
         return {added: true, revived: true, entry: langProjection(existing)};
       }
       doc.entries.push(entry);
-      store.save(doc);
+      saveLog(doc);
       return {added: true, entry: langProjection(entry)};
     }
     if (!existing || existing.deleted_at) langFail('lang_entry_not_found');
     if (action === 'void') {
       existing.deleted_at = stamp; existing.updated_at = stamp;
-      store.save(doc);
+      saveLog(doc);
       return {voided: true, term, language};
     }
     if (meaning === undefined && context === undefined && note === undefined && kind === undefined) langFail('invalid_lang_update');
@@ -368,7 +371,7 @@ export function createLangTools({stateDir, now = () => Date.now(), mapError = er
       if (value !== undefined) existing[field] = value;
     }
     existing.updated_at = stamp;
-    store.save(doc);
+    saveLog(doc);
     return {updated: true, entry: langProjection(existing)};
   }
 

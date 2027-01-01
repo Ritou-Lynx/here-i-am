@@ -253,7 +253,7 @@ test('callback shape candidate preserves six-file closure, exact diagnostics byt
 test('N2b food patches change only the server candidate hash and reject source drift', () => {
  const {files,manifest}=constructCandidateSources(input);
  const pinned={
-  'i_remote_mcp/server.mjs':'92fb4ff2bfcec13ed2802ec17154c6ea39e2a446c5ffa379e859f95336409206', // K1 Koma sync hub + L1 language knowledge base, all connected frontends
+  'i_remote_mcp/server.mjs':'43edd9c22403614ceb8a938ec8b8939b1e5f3dd748cbf058ceaf846ce92a6c7f', // K1 Koma sync hub + L1 language knowledge base + K1 inline lang->Koma publish, all connected frontends
   'i_remote_mcp/oauth.mjs':'3afb55b9c9c48d26c783e2211e532016a67e7bc62ef1ebdacbc49f2fb7e39b17', // K1 koma frontend loopback callback
   'i_remote_mcp/diagnostics.mjs':'24ac2e4e2defaa473f22f64eea929b6ec0ecbf8df829981ac28243d0d14fcd02', // A1 app + K1 koma callback class
   'i_remote_mcp/mcp.mjs':'838810b234c1750ca92770aa61d6c6fadb70dfdf6d90f4a02a146f5d3be9f046', // + MCP 2025-11-25

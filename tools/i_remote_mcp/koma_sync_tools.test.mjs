@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {randomUUID, createHash} from 'node:crypto';
-import {mkdirSync, readFileSync, rmSync, writeFileSync, existsSync} from 'node:fs';
+import {mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {after, before, test} from 'node:test';
 import {buildChatgptCandidate, REPO_ROOT} from './chatgpt_candidate.mjs';
 import {KOMA_SYNC_TOOLS, createKomaSyncTools} from './koma_sync_tools.mjs';
-import {createLangTools, openLangStore, langMergeKomaSnapshot} from './lang_tools.mjs';
+import {createLangTools, openLangStore, langMergeKomaSnapshot, langBuildKomaSnapshot, langSnapshotFingerprint} from './lang_tools.mjs';
 import * as mainServer from './server.mjs';
 import * as mainOauth from './oauth.mjs';
 import {createFakeReadModel, PASSPHRASE, PUBLIC_URL, pkcePair, registerClient, submitPassphrase, authorizeParams, postToken, initSession, mcpPost} from './fixtures.mjs';
@@ -138,3 +138,28 @@ for (const [label, pick] of [['candidate', () => ({server: candidate, oauth: can
     assert.equal((await app.rpc('tools/list')).result.tools.length, 0);
   });
 }
+
+test('K1 inline publish: chat-origin lang_log writes hub device snapshot, dedups, tombstones on void', async t => {
+  const {langDir, stateDir} = fixture(t);
+  const komaSync = createKomaSyncTools({
+    langDir, now: () => NOW,
+    openStore: openLangStore, buildSnapshot: langBuildKomaSnapshot, snapshotFingerprint: langSnapshotFingerprint,
+    onSnapshot: snap => { const store = openLangStore(langDir); const doc = store.load(), before = JSON.stringify(doc); langMergeKomaSnapshot(doc, snap); if (JSON.stringify(doc) !== before) store.save(doc); },
+  });
+  const langTools = createLangTools({stateDir, now: () => NOW, onChange: () => komaSync.publishLangSnapshot()});
+  const devicesDir = join(langDir, 'koma', 'devices');
+  const deviceFiles = () => readdirSync(devicesDir).filter(n => /^koma-mcp-[0-9a-f]{8}\.json$/.test(n));
+  await langTools.handlers.lang_log({action: 'add', term: 'dumpster', language: 'en', meaning: '垃圾箱'});
+  assert.equal(deviceFiles().length, 1);
+  const file = join(devicesDir, deviceFiles()[0]);
+  let snap = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(snap.bookmarks.some(b => b.surface === 'dumpster' && b.meaning === '垃圾箱'));
+  const firstBytes = readFileSync(file, 'utf8');
+  const again = komaSync.publishLangSnapshot();
+  assert.equal(again.pushed, false);
+  assert.equal(readFileSync(file, 'utf8'), firstBytes);
+  await langTools.handlers.lang_log({action: 'void', term: 'dumpster', language: 'en'});
+  snap = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(!snap.bookmarks.some(b => b.surface === 'dumpster'));
+  assert.ok(Object.keys(snap.bookmark_tombstones).some(k => k.includes('dumpster')));
+});
