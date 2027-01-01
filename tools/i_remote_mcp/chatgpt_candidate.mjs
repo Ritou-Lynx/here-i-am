@@ -1959,6 +1959,32 @@ const KOMA_PATCHES = {
     ],
   },
 };
+// K1 inline (01-01): lang->Koma publish folded into the server (no scheduled bridge).
+// Reuses the existing KOMA wiring constants and adds onChange/injections/publish/startup.
+const KOMA_INLINE_PATCHES = {
+  mainline: {
+    server: [
+      ["import { openLangStore, langMergeKomaSnapshot } from './lang_tools.mjs';",
+       "import { openLangStore, langMergeKomaSnapshot, langBuildKomaSnapshot, langSnapshotFingerprint } from './lang_tools.mjs';"],
+      ["  const lang = createLangDomainTools({ stateDir, now });",
+       "  let komaPublish = () => {};\n  const lang = createLangDomainTools({ stateDir, now, onChange: () => komaPublish() });"],
+      [KOMA_MAIN_WIRE_AFTER, KOMA_MAIN_WIRE_AFTER
+        .replace("    langDir: lang.config.lang_dir, now,\n    mapError:", "    langDir: lang.config.lang_dir, now,\n    openStore: openLangStore, buildSnapshot: langBuildKomaSnapshot, snapshotFingerprint: langSnapshotFingerprint,\n    mapError:")
+        .replace("      if (JSON.stringify(doc) !== before) store.save(doc);\n    },\n  }) : null;", "      if (JSON.stringify(doc) !== before) store.save(doc);\n      try { komaSync.publishLangSnapshot(); } catch { /* publish is best-effort */ }\n    },\n  }) : null;\n  // K1: lang→Koma inline publish (chat-origin entries → hub virtual device).\n  if (komaSync) {\n    komaPublish = () => { try { komaSync.publishLangSnapshot(); } catch { /* publish is best-effort */ } };\n    komaPublish();\n  }")],
+    ],
+    oauth: [], mcp: [], writeback: [], diagnostics: [],
+  },
+  legacy: {
+    server: [
+      ["  const langTools = createLangTools({ stateDir, now });",
+       "  let komaPublish = () => {};\n  const langTools = createLangTools({ stateDir, now, onChange: () => komaPublish() });"],
+      [KOMA_LEGACY_WIRE_AFTER, KOMA_LEGACY_WIRE_AFTER
+        .replace("    langDir: langTools.config.lang_dir, now,\n    onSnapshot:", "    langDir: langTools.config.lang_dir, now,\n    openStore: openLangStore, buildSnapshot: langBuildKomaSnapshot, snapshotFingerprint: langSnapshotFingerprint,\n    onSnapshot:")
+        .replace("      if (JSON.stringify(doc) !== before) store.save(doc);\n    },\n  }) : null;", "      if (JSON.stringify(doc) !== before) store.save(doc);\n      try { komaSync.publishLangSnapshot(); } catch { /* publish is best-effort */ }\n    },\n  }) : null;\n  // K1: lang→Koma inline publish (chat-origin entries → hub virtual device).\n  if (komaSync) {\n    komaPublish = () => { try { komaSync.publishLangSnapshot(); } catch { /* publish is best-effort */ } };\n    komaPublish();\n  }")],
+    ],
+    oauth: [], mcp: [], writeback: [], diagnostics: [],
+  },
+};
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const git = args => execFileSync('git', args, {cwd:REPO_ROOT, windowsHide:true, maxBuffer:1024*1024});
 
@@ -2028,8 +2054,9 @@ export function constructCandidateSources({baselineCommit,baselineFiles,baseline
   const appMain = applyPatches(notesMain,name,false,APP_PATCHES.mainline);
   const watchoutMain = applyPatches(appMain,name,false,WATCHOUT_M1_PATCHES.mainline);
   const langMain = applyPatches(watchoutMain,name,false,LANG_PATCHES.mainline);
-  assert.ok(applyPatches(langMain,name,false,KOMA_PATCHES.mainline).equals(current[name]),'unexpected current '+name+' source delta');
-  const reverseKomaMain = applyPatches(current[name],name,true,KOMA_PATCHES.mainline);
+  assert.ok(applyPatches(applyPatches(langMain,name,false,KOMA_PATCHES.mainline),name,false,KOMA_INLINE_PATCHES.mainline).equals(current[name]),'unexpected current '+name+' source delta');
+  const reverseKomaInlineMain = applyPatches(current[name],name,true,KOMA_INLINE_PATCHES.mainline);
+  const reverseKomaMain = applyPatches(reverseKomaInlineMain,name,true,KOMA_PATCHES.mainline);
   const reverseLangMain = applyPatches(reverseKomaMain,name,true,LANG_PATCHES.mainline);
   const reverseWatchoutMain = applyPatches(reverseLangMain,name,true,WATCHOUT_M1_PATCHES.mainline);
   const reverseAppMain = applyPatches(reverseWatchoutMain,name,true,APP_PATCHES.mainline);
@@ -2052,7 +2079,9 @@ export function constructCandidateSources({baselineCommit,baselineFiles,baseline
   files[path]=applyPatches(files[path],name,false,WATCHOUT_M1_PATCHES.legacy);
   files[path]=applyPatches(files[path],name,false,LANG_PATCHES.legacy);
   files[path]=applyPatches(files[path],name,false,KOMA_PATCHES.legacy);
-  const reverseKomaLegacy = applyPatches(files[path],name,true,KOMA_PATCHES.legacy);
+  files[path]=applyPatches(files[path],name,false,KOMA_INLINE_PATCHES.legacy);
+  const reverseKomaInlineLegacy = applyPatches(files[path],name,true,KOMA_INLINE_PATCHES.legacy);
+  const reverseKomaLegacy = applyPatches(reverseKomaInlineLegacy,name,true,KOMA_PATCHES.legacy);
   const reverseLangLegacy = applyPatches(reverseKomaLegacy,name,true,LANG_PATCHES.legacy);
   const reverseWatchoutLegacy = applyPatches(reverseLangLegacy,name,true,WATCHOUT_M1_PATCHES.legacy);
   const reverseAppLegacy = applyPatches(reverseWatchoutLegacy,name,true,APP_PATCHES.legacy);

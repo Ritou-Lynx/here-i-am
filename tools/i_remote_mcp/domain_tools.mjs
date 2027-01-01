@@ -360,8 +360,8 @@ export function createWatchoutDomainTools({stateDir, now = () => Date.now()} = {
 
 // L1: language knowledge base (chat-born words/phrases/grammar + due-review coaching), enabled by <stateDir>/lang.json.
 export { LANG_TOOLS };
-export function createLangDomainTools({stateDir, now = () => Date.now()} = {}) {
-  return createLangTools({stateDir, now, mapError:error => error instanceof LangInputError ? new DomainToolInputError(error.message) : error});
+export function createLangDomainTools({stateDir, now = () => Date.now(), onChange} = {}) {
+  return createLangTools({stateDir, now, onChange, mapError:error => error instanceof LangInputError ? new DomainToolInputError(error.message) : error});
 }
 
 export const CORE_REMEMBER_TOOL = {
